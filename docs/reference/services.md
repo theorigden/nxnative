@@ -1124,6 +1124,14 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Found on:** [Octopath Traveler 0](../../dm/games/01005270232F2000/README.md).
 - **Check:** on the Mac `DM_KBD=<text> DM_TEST_SWKBD_HOLD_MS=8000` holds the keyboard up: frozen, 8.8 fps and 7,936 wakeups a second in that window; running, 30 fps and 1,788.
 
+### The software keyboard reads the SDK's work buffer
+
+- **Symptom:** `CRASH sig=11` in `swkbd_u16_to_u8` under `swkbd_show` when the player opens the world-name keyboard.
+- **Cause** — The host read the initial-text work-buffer pointer from `ShowKeyboardArg+0x4d0`. SDK 4.4.1 uses `+0x400`, as both `ShowKeyboard` (`sdk+0x1c9500`) and `SetInitialText` (`sdk+0x1c9df0`) show. In the crash the host added the correct text offset `0x14` to an unrelated word from beyond the old argument.
+- **Fix** — `hle_swkbd.c` reads the SDK 3–5 work-buffer field when there is initial text. The layout also appears in SDK 3.5.3 (Manual Samuel) and 5.5.0 (Cuphead). SDK 6.5.0 (Fire Emblem: Three Houses) already uses `+0x4d0`.
+- **Found on** — [Minecraft: Nintendo Switch Edition](../../dm/games/01006BD001E06000/README.md).
+- **Check** — `t_swkbd` passes an SDK 4 argument with initial text and checks that the applet presents the text and returns UTF-16 when requested.
+
 ### The inline keyboard as a resident library applet
 
 - **Symptom:** null read in `applet::CreateLibraryApplet` under `swkbd::InlineKeyboard::Initialize` (3D World, entering the save select after the character select).
@@ -1158,6 +1166,13 @@ Most service calls can be found before they crash, before the first boot or the 
 - **Cause:** `nn::ngc::ProfanityFilter` is polymorphic and Monster Hunter Rise masks the name through its vtable (slot 8, `MaskProfanityWordsInText(int *, char16_t *, uint32_t)`). The constructor hook did nothing, so the object kept what the heap held. Other games call the methods by name: DARK SOULS: REMASTERED calls the UTF-16 overload (`EPiPtj`) by name, and the host had taken it over only in the filter's vtable, so the SDK's version ran on a filter whose word list the host never loaded; The Great Ace Attorney Chronicles calls `ngc::ProfanityFilter::MaskProfanityWordsInText(int *, char *, uint32_t)`, `SetMaskMode` and `Finalize` by name rather than through the vtable.
 - **Fix:** the filter now gets a host vtable (`ngc_vtable` in `hle_misc.c`): each slot of the SDK's `_ZTVN2nn3ngc15ProfanityFilterE` is matched by address with the class's methods, and slots the loader already bound to forced take-overs keep them. The `unsigned short` and `char16_t` overloads are taken over by name too, as are the `char` overload, `SetMaskMode` and `Finalize` (`hle_misc.c`). Nothing is masked or reported.
 - **Found on:** [Monster Hunter Rise](../../dm/games/0100B04011742000/README.md) (the vtable); [DARK SOULS: REMASTERED](../../dm/games/01004AB00A260000/README.md) (SDK 4.5.0; one boot: the UTF-16 overload by name); [The Great Ace Attorney Chronicles](../../dm/games/010036E00FB20000/README.md) (SDK 10.4.1: the `char` overload, `SetMaskMode`, `Finalize`).
+
+### The offline profanity filter's content version
+
+- **Symptom:** the keyboard returns valid text, but the game displays `That name cannot be used.` for player and farm names.
+- **Cause:** the filter's initializer returns success, but `GetContentVersion` returned zero. Grand Bazaar checks the virtual method's result and treats zero as a validation failure (`main+0x2bd13b8` in 1.5.0).
+- **Fix:** return version 1 for the host's offline filter, through both the symbol hook and the vtable. The host has no access to the Nintendo SDK's system word list, so the offline filter reports no matches.
+- **Found on:** [STORY OF SEASONS: Grand Bazaar](../../dm/games/0100DAE01E4C8000/README.md#mac-testing), [issue #3459](https://github.com/seedds/nxnative/issues/3459).
 
 ### `nn::ngc` China-region profanity check and mask
 
