@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- DM_ENTITLEMENTS for a game whose guest block is larger than an iPhone's default task map grants (docs/reference/memory.md, Partitioning the guest block):
+     Increased Memory Limit, the default, and Extended Virtual Addressing. A paid developer team can provision both; a free Personal Team cannot. -->
+<plist version="1.0">
+<dict>
+    <key>com.apple.developer.kernel.increased-memory-limit</key>
+    <true/>
+    <key>com.apple.developer.kernel.extended-virtual-addressing</key>
+    <true/>
+</dict>
+</plist>
