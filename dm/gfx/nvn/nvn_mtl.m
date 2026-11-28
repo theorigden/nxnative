@@ -8780,16 +8780,54 @@ static NSString *lib_digest(const void *p, size_t n) {
 // in #2965's restricted iOS task map even with prewarm off. On iOS, give Metal owned bytes, then unmap before calling it. Both loose files and image entries follow this ownership rule.
 // Owned data can use malloc's existing arenas when new file mappings have no gap; the tradeoff is charged memory instead of reclaimable file pages.
 // The Mac has no restricted task map and borrows the mapping: Metal's data releases it in its destructor. Copying charged Ocarina of Time (Switch 2) ~1.3 GB of malloc on an M4
-// (MALLOC_SMALL 1,956 MB copied vs. 486 MB borrowed, 39,776 blocks), dirty memory where the file's clean pages can be dropped under pressure. DM_MSL_LIB_COPY=1 copies on
-// the Mac too, =0 borrows on iOS.
+// (MALLOC_SMALL 1,956 MB copied vs. 486 MB borrowed, 39,776 blocks), dirty memory where the file's clean pages can be dropped under pressure: on an 8 GB iPhone or iPad that is
+// memory the guest's file pages and the GPU's wired set need. So iOS borrows too when its task map has the room, read from the map as the archive admission reads it (arch_vm_room),
+// not from a device model or an entitlement: the whole library set (every library mapped at once is the most the mappings can take), the archives the admission counted and its
+// 2 GiB runtime reserve must fit the largest free gap at the first library load. A map that cannot be read, or without that room (#2965's), copies as before.
+// DM_MSL_LIB_COPY=1 copies anywhere, =0 borrows anywhere.
 // The descriptor is closed promptly too: newLibraryWithURL keeps one open per library and exceeded iOS's soft limit of 256. The digest still names the original library bytes.
 static _Atomic int g_lib_borrow = -1;
+static int arch_vm_room(uint64_t *free, uint64_t *largest);
+static _Atomic uint64_t g_arch_admit_bytes;   // the archive files arch_admit counted: they may be opened after the first library is loaded
+#define LIB_BORROW_RESERVE (2ull << 30)   // arch_admit's runtime reserve
+static int g_lib_map_open = TARGET_OS_OSX;   // a task map with no restriction to measure (the Mac's): borrow without asking. The tests clear it to take iOS's path
+// The library set's size: its image (b-<chain>.img) and the files of its folder, either of which a library may come from
+static uint64_t msl_set_bytes(NSString *dir) {
+    uint64_t n = 0; struct stat st;
+    if (!dir) return 0;
+    if (!stat([dir stringByAppendingString:@".img"].fileSystemRepresentation, &st) && S_ISREG(st.st_mode)) n += (uint64_t)st.st_size;
+    DIR *d = opendir(dir.fileSystemRepresentation);
+    if (d) {
+        for (struct dirent *e; (e = readdir(d));)
+            if (e->d_name[0] != '.' && !fstatat(dirfd(d), e->d_name, &st, 0) && S_ISREG(st.st_mode)) n += (uint64_t)st.st_size;
+        closedir(d);
+    }
+    return n;
+}
+// Whether borrowed mappings of a library set of bytes fit a task map whose largest free gap is largest, beside the archives still to open and the runtime reserve
+static int lib_borrow_fits(uint64_t bytes, uint64_t archives, int room_ok, uint64_t largest) {
+    if (!room_ok || !bytes || archives > UINT64_MAX - LIB_BORROW_RESERVE) return 0;
+    uint64_t keep = archives + LIB_BORROW_RESERVE;
+    return bytes <= largest && keep <= largest - bytes;
+}
+// The measured decision (iOS's default): -1 while the library folder is not known yet
+static int lib_borrow_measured(void) {
+    if (!g_msl_dir) return -1;
+    uint64_t bytes = msl_set_bytes(g_msl_dir), arch = atomic_load_explicit(&g_arch_admit_bytes, memory_order_relaxed), free = 0, largest = 0;
+    int room = arch_vm_room(&free, &largest), b = lib_borrow_fits(bytes, arch, room, largest);
+    MLOG("shader library input: %s (library set %.1f MiB, archives %.1f MiB, runtime reserve %.1f MiB; free address space %.1f MiB, largest gap %.1f MiB%s)", b ? "borrowed file mappings" : "owned copies",
+         bytes / 1048576.0, arch / 1048576.0, LIB_BORROW_RESERVE / 1048576.0, free / 1048576.0, largest / 1048576.0, room ? "" : ": address-space bounds unavailable");
+    return b;
+}
 static int lib_borrow(void) {
     int b = atomic_load_explicit(&g_lib_borrow, memory_order_relaxed);
     if (b < 0) {
         const char *e = getenv("DM_MSL_LIB_COPY");
-        b = e && *e ? !strcmp(e, "0") : TARGET_OS_OSX;
-        atomic_store_explicit(&g_lib_borrow, b, memory_order_relaxed);
+        if (e && *e) b = !strcmp(e, "0");
+        else if (g_lib_map_open) b = 1;
+        else if ((b = lib_borrow_measured()) < 0) return 0;   // a library from elsewhere before the folder is known: copied, and nothing decided
+        int none = -1;
+        if (!atomic_compare_exchange_strong_explicit(&g_lib_borrow, &none, b, memory_order_relaxed, memory_order_relaxed)) b = none;   // another thread decided first: one answer for the run
     }
     return b;
 }
@@ -12847,15 +12885,18 @@ static int arch_admit(ArchPlan *plan, NSString *device) {
         if (n > UINT64_MAX - bytes) return 0;
         bytes += n; files++;
     }
+    atomic_store_explicit(&g_arch_admit_bytes, bytes, memory_order_relaxed);
+    // Borrowed shader libraries (lib_borrow) are mapped as they are first used, most of them after this reading: on a map that is measured, the whole set is kept free for them too
+    uint64_t libs = !g_lib_map_open && lib_borrow() ? msl_set_bytes(g_msl_dir) : 0;
     uint64_t free, largest;
     if (!arch_vm_room(&free, &largest)) { MLOG("archive admission: address-space bounds unavailable: pipelines through the MTLDevice, no archives, prebuild or captures"); return 0; }
     // Leave 2 GiB for growth after this early reading: the #2444 BotW Mac census held about 1.8 GiB in Metal shader caches, shared GPU buffers, malloc and stacks beside
     // the guest and archives. This is a conservative host policy, not a measured phone requirement. Requiring the entire set plus that reserve in one gap also bounds the
     // simultaneous opens without assuming that fragmented free space can fit their mappings. Even an empty cache must leave room for the compiler and its later captures.
     const uint64_t reserve = 2ull << 30;
-    int ok = bytes <= largest && reserve <= largest - bytes;
-    MLOG("archive admission: %u files, %.1f MiB; free address space %.1f MiB, largest gap %.1f MiB, runtime reserve %.1f MiB: %s", files, bytes / 1048576.0,
-         free / 1048576.0, largest / 1048576.0, reserve / 1048576.0, ok ? "Metal 4" : "pipelines through the MTLDevice, no archives, prebuild or captures");
+    int ok = bytes <= largest && reserve <= largest - bytes && libs <= largest - bytes - reserve;
+    MLOG("archive admission: %u files, %.1f MiB; free address space %.1f MiB, largest gap %.1f MiB, runtime reserve %.1f MiB, borrowed shader libraries %.1f MiB: %s", files, bytes / 1048576.0,
+         free / 1048576.0, largest / 1048576.0, reserve / 1048576.0, libs / 1048576.0, ok ? "Metal 4" : "pipelines through the MTLDevice, no archives, prebuild or captures");
     return ok;
 }
 static void pso_bundle_open(NSMutableArray<id<MTL4Archive>> *archp, ArchPlan *plan) {

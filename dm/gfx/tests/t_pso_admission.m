@@ -70,8 +70,13 @@ static void archive(NSString *path, uint64_t bytes) {
 int main(int argc, char **argv) { @autoreleasepool {
     if (argc != 2) return 2;
     const uint64_t G = 1ull << 30;
-    int exact = !strcmp(argv[1], "exact"), fragmented = !strcmp(argv[1], "fragmented");
-    int admit = !strcmp(argv[1], "ample") || !strcmp(argv[1], "native") || exact, empty = !strcmp(argv[1], "empty");
+    // The shader libraries' share of a measured map (lib_borrow): a 1 GiB library set beside the exact case's 1.5 GiB of archives and 2 GiB reserve in a 3.5 GiB gap.
+    // libs-borrow: borrowing forced, the set does not fit: no archives. libs-copy: copies need no room: admitted as exact is. libs-tight: the measured rule itself copies
+    // there, and the archives are admitted. libs-ample: the 12 GiB gap holds all three, and the libraries are borrowed
+    int libs_borrow = !strcmp(argv[1], "libs-borrow"), libs_copy = !strcmp(argv[1], "libs-copy"), libs_tight = !strcmp(argv[1], "libs-tight"), libs_ample = !strcmp(argv[1], "libs-ample");
+    int libs = libs_borrow || libs_copy || libs_tight || libs_ample;
+    int exact = !strcmp(argv[1], "exact") || libs_borrow || libs_copy || libs_tight, fragmented = !strcmp(argv[1], "fragmented");
+    int admit = !strcmp(argv[1], "ample") || !strcmp(argv[1], "native") || libs_ample || (exact && !libs_borrow), empty = !strcmp(argv[1], "empty");
     unknown = !strcmp(argv[1], "unknown"); native = !strcmp(argv[1], "native");
     map_fail = !strcmp(argv[1], "map-fail");
     vm_lo = G; vm_hi = vm_lo + (admit ? 16 : empty ? 5 : fragmented ? 9 : 7) * G;
@@ -87,7 +92,28 @@ int main(int argc, char **argv) { @autoreleasepool {
     [@"keep this stamp\n" writeToFile:stamp atomically:YES encoding:NSUTF8StringEncoding error:nil];
     setenv("DM_PSO_BUNDLE", bundle.UTF8String, 1); setenv("DM_PSO_ARCHIVE", device.UTF8String, 1); setenv("DM_PSO_MTL4", "1", 1);
     AdmissionDevice *dev = [AdmissionDevice new]; dev->pipeline = [NSObject new]; g_dev = (id)dev;
+    if (libs) {
+        NSString *msl = [root stringByAppendingPathComponent:@"msl/b-test"], *image = [msl stringByAppendingString:@".img"], *loose = [msl stringByAppendingPathComponent:@"a.metallib"];
+        [NSFileManager.defaultManager createDirectoryAtPath:msl withIntermediateDirectories:YES attributes:nil error:nil];
+        int fi = open(image.fileSystemRepresentation, O_CREAT | O_EXCL | O_WRONLY, 0600), fl = open(loose.fileSystemRepresentation, O_CREAT | O_EXCL | O_WRONLY, 0600);
+        if (fi < 0 || fl < 0 || ftruncate(fi, (off_t)(G - G / 4)) || ftruncate(fl, (off_t)(G / 4))) abort();   // sparse: the image and a loose file both count
+        close(fi); close(fl);
+        EXPECT("library set: image and folder files", G, msl_set_bytes(msl));
+        EXPECT("library set: no folder", 0, msl_set_bytes(nil));
+        g_lib_map_open = 0; g_lib_borrow = -1; unsetenv("DM_MSL_LIB_COPY");
+        EXPECT("no decision before the library folder is known", 0, lib_borrow()); EXPECT("and none kept", (uint64_t)-1, (uint64_t)(int64_t)atomic_load(&g_lib_borrow));
+        g_msl_dir = msl;
+        if (libs_borrow) setenv("DM_MSL_LIB_COPY", "0", 1);
+        if (libs_copy) setenv("DM_MSL_LIB_COPY", "1", 1);
+        EXPECT("rule: fits exactly", 1, lib_borrow_fits(G, G + G / 2, 1, 4 * G + G / 2)); EXPECT("rule: one byte short", 0, lib_borrow_fits(G, G + G / 2, 1, 4 * G + G / 2 - 1));
+        EXPECT("rule: unread map", 0, lib_borrow_fits(G, 0, 0, 64 * G)); EXPECT("rule: no library set", 0, lib_borrow_fits(0, 0, 1, 64 * G));
+        EXPECT("rule: archive total overflow", 0, lib_borrow_fits(G, UINT64_MAX - G, 1, UINT64_MAX));
+    }
     pso4_init();
+    if (libs) {
+        EXPECT("archive bytes recorded for the library decision", G + G / 2, atomic_load(&g_arch_admit_bytes));
+        EXPECT("library input decided", libs_borrow || libs_ample, lib_borrow());
+    }
     EXPECT("archive set admitted together", admit ? 3 : 0, dev->opens);
     EXPECT("no compiler on rejection", admit ? 1 : 0, dev->compilers);
     EXPECT("no serializer on rejection", 0, g_arch_cap);

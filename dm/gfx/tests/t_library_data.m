@@ -94,6 +94,15 @@ int main(void) { @autoreleasepool {
     romfs_image_close(atomic_exchange(&g_msl_img, NULL)); g_msl_dir = nil; dev->data = nil;
     EXPECT("missing file reports an error", 1, lib_from_file(file, &error) == nil && error != nil);
 
+    // A map that is measured (iOS; t_pso_admission's libs-* cases drive the rule with phone-sized maps): this Mac's real map has the room, and the switch still decides first
+    g_lib_map_open = 0; unsetenv("DM_MSL_LIB_COPY"); g_lib_borrow = -1;
+    EXPECT("measured: nothing decided without a library folder", 0, lib_borrow()); EXPECT("measured: undecided stays undecided", 1, atomic_load(&g_lib_borrow) < 0);
+    g_msl_dir = root; EXPECT("measured: an empty library set copies", 0, lib_borrow());
+    [NSFileManager.defaultManager createDirectoryAtPath:folder withIntermediateDirectories:YES attributes:nil error:nil];
+    EXPECT("measured fixture written", 1, [bytes writeToFile:file atomically:YES]);
+    g_msl_dir = folder; g_lib_borrow = -1; EXPECT("measured: library set size", bytes.length, msl_set_bytes(folder)); EXPECT("measured: this Mac's map has the room", 1, lib_borrow());
+    setenv("DM_MSL_LIB_COPY", "1", 1); g_lib_borrow = -1; EXPECT("measured: DM_MSL_LIB_COPY=1 still copies", 0, lib_borrow());
+    [NSFileManager.defaultManager removeItemAtPath:folder error:nil]; g_msl_dir = nil; g_lib_map_open = TARGET_OS_OSX;
     // The Mac borrows the mapping (lib_borrow): it lives as long as Metal's data, for loose and packed-image libraries alike, and releases on failure too.
     unsetenv("DM_MSL_LIB_COPY"); g_lib_borrow = -1; EXPECT("the Mac borrows by default", TARGET_OS_OSX, lib_borrow());
     setenv("DM_MSL_LIB_COPY", "", 1); g_lib_borrow = -1; EXPECT("empty DM_MSL_LIB_COPY keeps default", TARGET_OS_OSX, lib_borrow());
