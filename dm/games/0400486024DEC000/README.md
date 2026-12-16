@@ -408,6 +408,10 @@ Its 37 kernels that correct samples, NDSR's network among them, gave about 0.25 
 
 ## Found on this game
 
+- [The NDVE movie network by the host](../../../docs/reference/shaders.md#the-ndve-movie-network-by-the-host): the launcher's Movie enhancement (`DM_NDVE_NET`) turns the network off for slow GPUs; the title movie's GPU time 14.27 → 6.62 ms on an M1 Max. An iPhone 15 Pro Max played the opening at about 17 fps with it on; with it off, not yet measured.
+
+- [One visibility offset set twice in a render encoder](../../../docs/reference/rendering.md#one-visibility-offset-set-twice-in-a-render-encoder): fixed in the host. An iPhone 15 Pro Max run started from Xcode (Metal API validation on) aborted 9 minutes in, at the first probe frame's split.
+
 - [Fullscreen used a 5K drawable on a 4K display](../../../docs/reference/rendering.md#fullscreen-uses-a-5k-drawable-on-a-4k-display). Resolved on the HP M27P (M4 Pro, 2026-12-15). In two fullscreen runs from copies of the same save, the game submitted 2560×1440 and MetalFX produced 5120×2880 before the change and 3840×2160 after it, including in HDR. Frames 1501–2100 of the cutscene averaged 56.86 and 60.00 fps respectively. One run each on the same locally modified host (mapped-range waits off). The control window was covered after frame 2100, so later frames are excluded. In a separate fullscreen HDR run, the Metal HUD showed 3840×2160 and Direct at frames 300, 900, 1500 and 2100, including gameplay.
 
 - [Reusing matching shaders across chains](../../../docs/reference/packing.md#old-chains-compiles-stayed-in-the-one-compile-cache-file). On the same M5 update below, the Mac shader stage took 491 s with zero shader hits. Replaying that stage with the previous chain's cache and library, the current split package and table memos took 184 s with 42,847 of 42,847 hits. All 98,106 Metal libraries and 42,847 sources matched byte for byte. Of 183,803 files, only 33,202 JSON files differed in serialization, all with equal parsed values. The comparison ran after the timed stage.
