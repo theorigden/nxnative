@@ -212,6 +212,7 @@ int main(int argc, char **argv) {
         void crash_thread_init(void); crash_thread_init();   // The signal alternate stack is per thread: loading installed it on another thread, so add it for this thread
         LOG("host loading already finished early in the background (dm_host_preload_start)");
     } else host_preload(argc, argv);
+    { extern void front_screen_shape_auto(void) __attribute__((weak)); if (front_screen_shape_auto) front_screen_shape_auto(); }   // the Mac's Match screen (front_mac.m); the iOS front end resolves its own
     { void dm_fps_state_apply(void); dm_fps_state_apply(); }   // frame rate and render scale into the frame step state page (loader.c): the iOS launcher sets them after the loading began
     dm_session_events_start();
     front_run(guest_main);

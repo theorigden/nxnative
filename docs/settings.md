@@ -132,7 +132,7 @@ Turn it on under **Advanced settings** on the start screen or in the in-game gea
 
 ### Picture shape
 
-Games whose profile supports it (Breath of the Wild, Animal Crossing: New Horizons). **iPhone Duo screen (1.43:1)** renders a taller picture of the Duo's own shape: the sides of 16:9 with more above and below, and the HUD at the screen's edges. **16:9** is the Switch's picture. The taller picture has about a quarter more pixels, so it runs a little slower and warmer.
+Games whose profile supports it (Breath of the Wild, Animal Crossing: New Horizons, Ocarina of Time). **Match screen** renders the shape of the screen: on an iPhone or iPad the app window's, on a Mac the area fullscreen fills on the screen the game opens on (below a MacBook's notch, about 1.59:1), each when taller than 16:9, else 16:9. It is read once as the game starts. **iPhone Duo screen (1.43:1)** renders a taller picture of the Duo's own shape: the sides of 16:9 with more above and below, and the HUD at the screen's edges. **16:9** is the Switch's picture. The taller picture has about a quarter more pixels, so it runs a little slower and warmer.
 
 ### Rotation
 
@@ -393,7 +393,7 @@ A line like `DM_PRESENT_SNAP=0` in `Documents/env.txt` (in the Files app, under 
 | Custom viewport (iPhone and iPad) | `DM_VIEWPORT_CUSTOM` | `1` enables the custom landscape viewport settings, `0` centered Fit (default) |
 | Picture size | `DM_VIEWPORT_SCALE` | `0.60` to `1.00` of Fit, default `1.00` |
 | Picture position | `DM_VIEWPORT_X`, `DM_VIEWPORT_Y` | `-1.00` to `1.00` of the travel from center to the edge on each axis, default `0` |
-| Picture shape | `DM_SCREEN_ASPECT` | On builds with screen-shape stubs, `auto` the app window's own shape where it is taller than 16:9 (iPad 4:3, iPhone Duo 1.43:1), else 16:9 (iOS only); `1.6` MacBook (16:10, Mac only); `1.43` the iPhone Duo's shape, `0` 16:9 |
+| Picture shape | `DM_SCREEN_ASPECT` | On builds with screen-shape stubs, `auto` the app window's own shape where it is taller than 16:9 (iPad 4:3, iPhone Duo 1.43:1), on a Mac the shape fullscreen fills on its screen, else 16:9; `1.6` MacBook (16:10, Mac only); `1.43` the iPhone Duo's shape, `0` 16:9 |
 | Rotation (iPhone and iPad) | `DM_ROTATION` | `auto` as the device turns, `landscape`, `portrait` |
 | Frame-rate counter | `DM_SHOW_FPS` | `1`, `0` |
 | Touch feedback | `DM_TOUCH_HAPTICS` | `1`, `0` |

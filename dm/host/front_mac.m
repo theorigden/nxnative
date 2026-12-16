@@ -2366,6 +2366,30 @@ static void mac_power_observe(void) {
     });
 }
 
+// Picture shape "auto" (the launcher's Match screen, DM_SCREEN_ASPECT=auto): the shape fullscreen fills on the screen the game opens on (DM_SCREEN, else the main screen), its
+// frame below a notch (safeAreaInsets: a MacBook's fullscreen leaves the menu-bar strip beside the camera out, 1728x1084 points of 1728x1117), when taller than 16:9 (loader.c takes
+// 1.3 to 1.77), else 16:9. Resolved before the loader writes the state page (main.c, dm_fps_state_apply), as the iOS front end does with its window
+void front_screen_shape_auto(void) {
+    const char *a = getenv("DM_SCREEN_ASPECT");
+    if (!a || strcmp(a, "auto")) return;
+    @autoreleasepool {
+        NSArray<NSScreen *> *all = NSScreen.screens; NSScreen *pick = NSScreen.mainScreen ?: all.firstObject;
+        const char *screen_env = getenv("DM_SCREEN"); int n = (int)all.count;
+        if (screen_env && *screen_env && n > 0) {
+            front_mac_screen_info *info = calloc((size_t)n, sizeof *info);
+            for (int i = 0; info && i < n; i++) { info[i].display_id = [all[i].deviceDescription[@"NSScreenNumber"] unsignedIntValue]; info[i].name = all[i].localizedName.UTF8String; }
+            int idx = info ? front_mac_pick_screen(screen_env, info, n) : -1;
+            if (idx >= 0) pick = all[idx];
+            free(info);
+        }
+        NSSize sz = pick ? pick.frame.size : NSMakeSize(16, 9);
+        if (pick && @available(macOS 12.0, *)) sz.height -= pick.safeAreaInsets.top;
+        double r = sz.width / MAX(sz.height, 1);
+        char v[16]; if (r >= 1.3 && r < 1.77) snprintf(v, sizeof v, "%.3f", r); else strcpy(v, "0");
+        setenv("DM_SCREEN_ASPECT", v, 1);
+        LOG("front end: picture shape auto: screen '%s' %.0fx%.0f points for fullscreen (%.3f:1) → DM_SCREEN_ASPECT=%s", pick ? pick.localizedName.UTF8String : "", sz.width, sz.height, r, v);
+    }
+}
 void front_run(void (*guest)(void)) {
     mac_power_observe();
     const char *net = getenv("DM_NETWORK");
