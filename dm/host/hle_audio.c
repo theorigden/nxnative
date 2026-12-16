@@ -12,6 +12,7 @@
 #include <unistd.h>
 #if TARGET_OS_IPHONE
 int dm_ios_output_channels(void);   // front_ios.m: the audio session's output channel count
+__attribute__((weak)) int dm_ios_output_headphones(void);   // front_ios.m: 1 when the route is headphones spatial audio suits (absent in another front end: stereo, as before)
 #endif
 
 enum { FMT_PCM16 = 2, STATE_STARTED = 0, STATE_STOPPED = 1, RATE = 48000, STAGED_FRAMES = RATE / 100 };
@@ -30,6 +31,9 @@ typedef struct {
     int allow_early_release;           // Guest AudioOut can reuse a descriptor as soon as its PCM is copied
     int sink_pcm;                      // host DeviceSink blocks contain six channels plus their pre-clamped stereo fold
     int dev_ch;                        // channels the AudioUnit takes; six-channel guest/DeviceSink outputs follow the route, other outputs keep their count
+    int spatial;                       // the six channels go through an AUSpatialMixer (mix) in front of the output unit, rendered for headphones (route_spatial)
+    AudioUnit mix;                     // spatial: the mixer the output unit pulls from
+    int16_t *sp_pcm;                   // spatial: the six int16 channels of one mixer slice, before they become its float input (no allocation in the callback)
     _Atomic int state;
     _Atomic uint32_t vol;              // SetAudioOutVolume gain as float bits (1.0 at open), applied to the samples as they are pulled
     aout_buf *q[QMAX]; _Atomic uint32_t q_head, q_tail;       // Pending: written by the game side, read by the output side
@@ -255,9 +259,8 @@ static unsigned queued_pcm_blocks(const aout *a) {
     uint32_t played = atomic_load_explicit(&a->q_played, memory_order_acquire);
     return atomic_load_explicit(&a->q_tail, memory_order_acquire) - played;
 }
-static OSStatus au_render(void *ctx, AudioUnitRenderActionFlags *f, const AudioTimeStamp *ts, UInt32 bus, UInt32 frames, AudioBufferList *bl) {
-    (void)f; (void)ts; (void)bus; (void)frames;
-    aout *a = ctx;
+// One device callback's bookkeeping and PCM: the output unit's own callback (au_render) or, spatial, the mixer's input (sp_render)
+static void au_fill(aout *a, UInt32 frames, void *dst, UInt32 bytes) {
     atomic_fetch_add_explicit(&g_render_calls, 1, memory_order_relaxed); atomic_fetch_add_explicit(&a->cb_n, 1, memory_order_relaxed);
     {
         // At each 2000-callback checkpoint publish a snapshot for the watchdog: LOG takes a stdio lock and must never run here or in the release-event notifier.
@@ -276,11 +279,31 @@ static OSStatus au_render(void *ctx, AudioUnitRenderActionFlags *f, const AudioT
     atomic_store_explicit(&a->device_pulling, 1, memory_order_seq_cst);
     if (atomic_load_explicit(&a->hold_device, memory_order_seq_cst)) {
         atomic_store_explicit(&a->device_pulling, 0, memory_order_release);
-        memset(bl->mBuffers[0].mData, 0, bl->mBuffers[0].mDataByteSize);
+        memset(dst, 0, bytes);
     } else {
-        pull_device(a, bl->mBuffers[0].mData, bl->mBuffers[0].mDataByteSize);
+        pull_device(a, dst, bytes);
         atomic_store_explicit(&a->device_pulling, 0, memory_order_release);
-        if (atomic_load_explicit(&g_muted, memory_order_relaxed) > 0) memset(bl->mBuffers[0].mData, 0, bl->mBuffers[0].mDataByteSize);
+        if (atomic_load_explicit(&g_muted, memory_order_relaxed) > 0) memset(dst, 0, bytes);
+    }
+}
+static OSStatus au_render(void *ctx, AudioUnitRenderActionFlags *f, const AudioTimeStamp *ts, UInt32 bus, UInt32 frames, AudioBufferList *bl) {
+    (void)f; (void)ts; (void)bus;
+    au_fill(ctx, frames, bl->mBuffers[0].mData, bl->mBuffers[0].mDataByteSize);
+    return noErr;
+}
+// The spatial mixer's input: the output's six int16 channels (pull_device at dev_ch 6) as six float buffers, its input format. A slice longer than
+// the mixer's maximum (SP_FRAMES, which it never asks beyond) is silence past it
+enum { SP_FRAMES = 4096 };
+static OSStatus sp_render(void *ctx, AudioUnitRenderActionFlags *f, const AudioTimeStamp *ts, UInt32 bus, UInt32 frames, AudioBufferList *bl) {
+    (void)f; (void)ts; (void)bus;
+    aout *a = ctx;
+    UInt32 n = frames < SP_FRAMES ? frames : SP_FRAMES;
+    au_fill(a, frames, a->sp_pcm, n * 6 * (UInt32)sizeof *a->sp_pcm);
+    for (UInt32 c = 0; c < bl->mNumberBuffers && c < 6; c++) {
+        float *out = bl->mBuffers[c].mData;
+        UInt32 cap = bl->mBuffers[c].mDataByteSize / (UInt32)sizeof *out, m = n < cap ? n : cap;
+        for (UInt32 i = 0; i < m; i++) out[i] = a->sp_pcm[6 * i + c] * (1.f / 32768.f);
+        for (UInt32 i = m; i < cap; i++) out[i] = 0;
     }
     return noErr;
 }
@@ -331,6 +354,13 @@ static void au_dispose(AudioUnit au) {
     AudioUnitRemovePropertyListenerWithUserData(au, kAudioUnitProperty_StreamFormat, au_device_changed, NULL);
 #endif
     AudioUnitUninitialize(au); AudioComponentInstanceDispose(au);
+}
+// An output's units: the output unit, and the spatial mixer it pulls from
+static void au_free(aout *a) {
+    if (a->au) au_dispose(a->au);
+    if (a->mix) { AudioUnitUninitialize(a->mix); AudioComponentInstanceDispose(a->mix); }
+    free(a->sp_pcm);
+    a->au = NULL; a->mix = NULL; a->sp_pcm = NULL; a->spatial = 0;
 }
 #if !TARGET_OS_IPHONE
 // The Mac's output device. DM_AUDIO_DEVICE=<part of a device name> plays on that device instead of the system default output (a virtual device such as BlackHole 16ch
@@ -413,9 +443,39 @@ static int device_has_surround(AudioDeviceID d, int channels) {
     return surround;
 }
 #endif
+// Spatial audio (DM_AUDIO_SPATIAL, the settings' Spatial audio on headphones): on headphones the host tells games 6 output channels, as a Switch docked to a 5.1
+// system, and renders the 5.1 they mix through an AUSpatialMixer for headphones (binaural, with head tracking on AirPods and Beats that have it). `0` keeps the stereo
+// route and downmix. Default: on with real output, off with the silent sink (replays and gate checks keep the stereo mix they were recorded with)
+static int real_audio(void) { const char *e = getenv("DM_AUDIO"); return e ? atoi(e) != 0 : TARGET_OS_IPHONE; }
+static int spatial_enabled(void) {
+    static _Atomic int v = -1;
+    int r = atomic_load(&v); if (r >= 0) return r;
+    const char *e = getenv("DM_AUDIO_SPATIAL");
+    r = e && *e ? atoi(e) != 0 : real_audio();
+    if (atomic_exchange(&v, r) < 0)
+        LOG("audio: spatial audio on headphones %s (%s)", r ? "on: games are told 6 channels there and their 5.1 is rendered for headphones" : "off",
+            e && *e ? "DM_AUDIO_SPATIAL" : real_audio() ? "default with real output" : "default with the silent sink");
+    return r;
+}
+int dm_audio_spatial_enabled(void) { return spatial_enabled(); }
+#if !TARGET_OS_IPHONE
+// Headphones on the Mac: a Bluetooth output (AirPods, Beats and other headsets; macOS does not tell a Bluetooth speaker apart), or the built-in output on its headphone jack
+// (data source 'hdpn', kIOAudioOutputPortSubTypeHeadphones)
+static int device_is_headphones(AudioDeviceID d) {
+    if (d == kAudioObjectUnknown) return 0;
+    AudioObjectPropertyAddress pa = {kAudioDevicePropertyTransportType, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain};
+    UInt32 transport = 0, src = 0, sz = sizeof transport;
+    if (AudioObjectGetPropertyData(d, &pa, 0, NULL, &sz, &transport)) return 0;
+    if (transport == kAudioDeviceTransportTypeBluetooth || transport == kAudioDeviceTransportTypeBluetoothLE) return 1;
+    if (transport != kAudioDeviceTransportTypeBuiltIn) return 0;
+    pa = (AudioObjectPropertyAddress){kAudioDevicePropertyDataSource, kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain}; sz = sizeof src;
+    return !AudioObjectGetPropertyData(d, &pa, 0, NULL, &sz, &src) && src == 'hdpn';
+}
+#endif
 // The route cache is updated by opens, resume and device listeners, including when no AudioUnit is open.
 // HLE entries already run on the host stack; a separate thread just to read Core Audio is unnecessary.
 static _Atomic int g_route;
+static _Atomic int g_route_spatial;   // the route's six channels are rendered for headphones (spatial audio) rather than played by a 5.1 device
 static pthread_mutex_t g_route_mu = PTHREAD_MUTEX_INITIALIZER;
 static void route_notify(void *unused) { (void)unused; dm_audio_device_changed(); }
 #if !TARGET_OS_IPHONE
@@ -434,32 +494,43 @@ static int audio_output_channels(int *moved) {
     pthread_mutex_lock(&g_route_mu);
     int device_changed = 0;
 #if TARGET_OS_IPHONE
-    int ch = dm_ios_output_channels() >= 6 ? 6 : 2;
+    int discrete = dm_ios_output_channels() >= 6;
+    int sp = !discrete && spatial_enabled() && dm_ios_output_headphones && dm_ios_output_headphones();
+    int ch = discrete || sp ? 6 : 2;
     (void)moved;   // the front end reports changed outputs through dm_audio_route_changed
 #else
     static pthread_once_t listener = PTHREAD_ONCE_INIT; pthread_once(&listener, route_listen);
     AudioDeviceID device = out_device();
     if (device != g_route_device) {
-        static const AudioObjectPropertySelector watched[] = {kAudioDevicePropertyStreamFormat, kAudioDevicePropertyPreferredChannelLayout};
-        for (size_t i = 0; i < sizeof watched / sizeof *watched; i++) {
+        // With spatial audio, also the data source: headphones plugged into the built-in jack change it, not the default device
+        static const AudioObjectPropertySelector watched[] = {kAudioDevicePropertyStreamFormat, kAudioDevicePropertyPreferredChannelLayout, kAudioDevicePropertyDataSource};
+        for (size_t i = 0; i < sizeof watched / sizeof *watched - !spatial_enabled(); i++) {
             AudioObjectPropertyAddress pa = {watched[i], kAudioObjectPropertyScopeOutput, kAudioObjectPropertyElementMain};
             if (g_route_device) AudioObjectRemovePropertyListener(g_route_device, &pa, route_device_changed, NULL);
             if (device) {
                 OSStatus st = AudioObjectAddPropertyListener(device, &pa, route_device_changed, NULL);
                 if (st && !(i && st == kAudioHardwareUnknownPropertyError))
-                    LOG("[RED] audio: cannot listen for output %s (status %d)", i ? "speaker layout" : "channels", (int)st);
+                    LOG("[RED] audio: cannot listen for output %s (status %d)", i == 2 ? "data source" : i ? "speaker layout" : "channels", (int)st);
             }
         }
         device_changed = g_route_device != 0; g_route_device = device;
         if (device_changed) g_route_moved = 1;
     }
     char name[256]; int n = device_out_channels(device, name, sizeof name);
-    int ch = device_has_surround(device, n) ? 6 : 2;
+    // DM_AUDIO_ROUTE=surround or headphones (diagnostic): take the output for that kind of device, to check a game's 5.1 mix and the spatial mixer with whatever is connected
+    const char *force = getenv("DM_AUDIO_ROUTE");
+    int f_sur = force && !strcmp(force, "surround"), f_hp = force && !strcmp(force, "headphones");
+    int discrete = f_sur || (!f_hp && device_has_surround(device, n)), sp = !discrete && spatial_enabled() && (f_hp || device_is_headphones(device));
+    int ch = discrete || sp ? 6 : 2;
     if (moved) { *moved = g_route_moved; g_route_moved = 0; }
 #endif
-    int old = atomic_exchange(&g_route, ch);
+    int old = atomic_exchange(&g_route, ch), old_sp = atomic_exchange(&g_route_spatial, sp);
 #if !TARGET_OS_IPHONE
-    if (ch != old || device_changed) LOG("audio output route: \"%s\" has %d channels, the host plays %s", name, n, ch == 6 ? "six (5.1)" : n >= 5 ? "stereo (no 5.1 speaker layout: Audio MIDI Setup, Configure Speakers)" : "stereo");
+    if (ch != old || sp != old_sp || device_changed)
+        LOG("audio output route: \"%s\" has %d channels, the host plays %s", name, n, discrete ? "six (5.1)" : sp ? "5.1 through spatial audio for headphones" :
+            n >= 5 ? "stereo (no 5.1 speaker layout: Audio MIDI Setup, Configure Speakers)" : "stereo");
+#else
+    if (ch != old || sp != old_sp) LOG("audio output route: the host plays %s", discrete ? "six (5.1)" : sp ? "5.1 through spatial audio for headphones" : "stereo");
 #endif
     // Signaling a kernel event takes the guest scheduler lock. Do it off the AudioUnit/registry locks,
     // after the cache is published, so a woken game reads the new count without a lock-order cycle.
@@ -477,6 +548,54 @@ static OSStatus au_set_layout6(AudioUnit au) {
     AudioChannelLayout l = {.mChannelLayoutTag = kAudioChannelLayoutTag_MPEG_5_1_A};
     return AudioUnitSetProperty(au, kAudioUnitProperty_AudioChannelLayout, kAudioUnitScope_Input, 0, &l, sizeof l);
 }
+// Whether an output on this route renders through the spatial mixer: a six-channel output (guest or DeviceSink) on a route spatial audio renders for headphones
+static int unit_spatial(const aout *a, int route) { return unit_channels(a, route) == 6 && atomic_load(&g_route_spatial); }
+static AudioStreamBasicDescription float_format(UInt32 ch, Float64 rate) {
+    return (AudioStreamBasicDescription){.mSampleRate = rate, .mFormatID = kAudioFormatLinearPCM, .mFormatFlags = kAudioFormatFlagsNativeFloatPacked | kAudioFormatFlagIsNonInterleaved,
+                                         .mBytesPerPacket = 4, .mFramesPerPacket = 1, .mBytesPerFrame = 4, .mChannelsPerFrame = ch, .mBitsPerChannel = 32};
+}
+// The AUSpatialMixer in front of the output unit: one input bus, the 5.1 bed (six float channels, layout MPEG 5.1 A) as an ambience bed (kSpatialMixerSourceMode_AmbienceBed:
+// each channel a far-field source in its speaker's direction), spatialized by kSpatializationAlgorithm_UseOutputType for headphones, with head tracking (AirPods and Beats
+// that have it; others ignore it) and the listener's personalized HRTF where set up; stereo float out to the output unit, which converts it to the device
+static OSStatus sp_create(aout *a) {
+    AudioComponentDescription d = {.componentType = kAudioUnitType_Mixer, .componentSubType = kAudioUnitSubType_SpatialMixer, .componentManufacturer = kAudioUnitManufacturer_Apple};
+    AudioComponent c = AudioComponentFindNext(NULL, &d);
+    if (!c || AudioComponentInstanceNew(c, &a->mix)) { a->mix = NULL; return -1; }
+    a->sp_pcm = malloc(SP_FRAMES * 6 * sizeof *a->sp_pcm);
+    if (!a->sp_pcm) return -1;
+    AudioStreamBasicDescription in = float_format(6, a->rate ? a->rate : RATE), out = float_format(2, a->rate ? a->rate : RATE);
+    AudioChannelLayout lin = {.mChannelLayoutTag = kAudioChannelLayoutTag_MPEG_5_1_A}, lout = {.mChannelLayoutTag = kAudioChannelLayoutTag_Stereo};
+    UInt32 one = 1, maxf = SP_FRAMES, alg = kSpatializationAlgorithm_UseOutputType, mode = kSpatialMixerSourceMode_AmbienceBed, type = kSpatialMixerOutputType_Headphones;
+    AURenderCallbackStruct cb = {sp_render, a};
+    AudioUnitConnection conn = {.sourceAudioUnit = a->mix, .sourceOutputNumber = 0, .destInputNumber = 0};
+    struct { AudioUnit u; AudioUnitPropertyID id; AudioUnitScope sc; const void *v; UInt32 n; const char *what; } steps[] = {
+        {a->mix, kAudioUnitProperty_ElementCount, kAudioUnitScope_Input, &one, sizeof one, "input bus count"},
+        {a->mix, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, &in, sizeof in, "input format (6 channels)"},
+        {a->mix, kAudioUnitProperty_AudioChannelLayout, kAudioUnitScope_Input, &lin, sizeof lin, "input layout (MPEG 5.1 A)"},
+        {a->mix, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Output, &out, sizeof out, "output format (stereo)"},
+        {a->mix, kAudioUnitProperty_AudioChannelLayout, kAudioUnitScope_Output, &lout, sizeof lout, "output layout (stereo)"},
+        {a->mix, kAudioUnitProperty_SpatializationAlgorithm, kAudioUnitScope_Input, &alg, sizeof alg, "spatialization (use output type)"},
+        {a->mix, kAudioUnitProperty_SpatialMixerSourceMode, kAudioUnitScope_Input, &mode, sizeof mode, "source mode (ambience bed)"},
+        {a->mix, kAudioUnitProperty_SpatialMixerOutputType, kAudioUnitScope_Global, &type, sizeof type, "output type (headphones)"},
+        {a->mix, kAudioUnitProperty_MaximumFramesPerSlice, kAudioUnitScope_Global, &maxf, sizeof maxf, "frames per slice"},
+        {a->mix, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, &cb, sizeof cb, "input callback"},
+    };
+    OSStatus st = noErr; const char *what = "";
+    for (unsigned i = 0; i < sizeof steps / sizeof *steps && !st; i++) { st = AudioUnitSetProperty(steps[i].u, steps[i].id, steps[i].sc, 0, steps[i].v, steps[i].n); what = steps[i].what; }
+    OSStatus sh = 0, sp = 0; UInt32 ht = 1, hrtf = kSpatialMixerPersonalizedHRTFMode_Auto;
+    if (!st) {
+        if (__builtin_available(macOS 13.0, iOS 18.0, *)) {
+            sh = AudioUnitSetProperty(a->mix, kAudioUnitProperty_SpatialMixerEnableHeadTracking, kAudioUnitScope_Global, 0, &ht, sizeof ht);
+            sp = AudioUnitSetProperty(a->mix, kAudioUnitProperty_SpatialMixerPersonalizedHRTFMode, kAudioUnitScope_Global, 0, &hrtf, sizeof hrtf);
+        } else sh = sp = kAudioUnitErr_InvalidProperty;
+        what = "initialize"; st = AudioUnitInitialize(a->mix);
+    }
+    if (!st) { what = "output unit input format"; st = AudioUnitSetProperty(a->au, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &out, sizeof out); }
+    if (!st) { what = "connection to the output unit"; st = AudioUnitSetProperty(a->au, kAudioUnitProperty_MakeConnection, kAudioUnitScope_Input, 0, &conn, sizeof conn); }
+    if (st) LOG("[RED] audio #%d: no spatial audio mixer (%s: status %d): the 5.1 is downmixed to stereo", a->id, what, (int)st);
+    else LOG("audio #%d 5.1 output: spatial audio for headphones (AUSpatialMixer ambience bed; head tracking status %d, personalized HRTF auto status %d)", a->id, (int)sh, (int)sp);
+    return st;
+}
 static OSStatus au_create(aout *a, int route) {   // route: dm_audio_output_channels, read by the caller
     AudioComponentDescription d = {.componentType = kAudioUnitType_Output,
 #if TARGET_OS_IPHONE
@@ -488,6 +607,7 @@ static OSStatus au_create(aout *a, int route) {   // route: dm_audio_output_chan
     AudioComponent c = AudioComponentFindNext(NULL, &d);
     a->au = NULL; if (!c || AudioComponentInstanceNew(c, &a->au)) { a->au = NULL; return -1; }
     a->dev_ch = unit_channels(a, route);
+    int spatial = unit_spatial(a, route);
     unsigned ch = (unsigned)a->dev_ch;
     AudioStreamBasicDescription f = {.mSampleRate = a->rate ? a->rate : RATE, .mFormatID = kAudioFormatLinearPCM,
                                      .mFormatFlags = kLinearPCMFormatFlagIsSignedInteger | kLinearPCMFormatFlagIsPacked,
@@ -507,14 +627,24 @@ static OSStatus au_create(aout *a, int route) {   // route: dm_audio_output_chan
     }
     au_buffer(a->au, NULL);
 #endif
-    OSStatus st = AudioUnitSetProperty(a->au, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &f, sizeof f);
+    OSStatus st = noErr;
+    if (spatial) {
+        // The mixer pulls the six channels (dev_ch 6); a mixer that cannot be made leaves the output unit's own stereo downmix
+        if (!sp_create(a)) { a->spatial = 1; st = AudioUnitInitialize(a->au); goto done; }
+        if (a->mix) { AudioUnitUninitialize(a->mix); AudioComponentInstanceDispose(a->mix); a->mix = NULL; }
+        free(a->sp_pcm); a->sp_pcm = NULL;
+        a->dev_ch = 2; ch = 2;
+        f.mBytesPerPacket = f.mBytesPerFrame = 4; f.mChannelsPerFrame = 2;
+    }
+    st = AudioUnitSetProperty(a->au, kAudioUnitProperty_StreamFormat, kAudioUnitScope_Input, 0, &f, sizeof f);
     if (!st && ch == 6) {
         OSStatus ls = au_set_layout6(a->au);   // the unit maps the six onto the device's own speaker layout; a failure leaves its default mapping
         if (ls) LOG("audio #%d: no 5.1 channel layout on the AudioUnit (status %d): its default mapping stands", a->id, (int)ls);
     }
     if (!st) st = AudioUnitSetProperty(a->au, kAudioUnitProperty_SetRenderCallback, kAudioUnitScope_Input, 0, &cb, sizeof cb);
     if (!st) st = AudioUnitInitialize(a->au);
-    if (st) { au_dispose(a->au); a->au = NULL; }
+done:
+    if (st) au_free(a);
     return st;
 }
 // OpenAudioOut runs on the game's thread, and creating the AudioUnit takes about 24 KB of stack (measured on the Mac: component lookup, instance, Initialize), more than some game threads have
@@ -558,21 +688,20 @@ static void au_halt(aout *a) {
     }
     a->stalled = 0; a->retry_ms = 0; a->retry_at = 0; a->route_until = 0;
 }
-static int real_audio(void) { const char *e = getenv("DM_AUDIO"); return e ? atoi(e) != 0 : TARGET_OS_IPHONE; }
 static void au_retry(aout *a, uint64_t now) {
     a->stalled = 1;
     a->retry_ms = a->retry_ms ? (a->retry_ms < 8000 ? a->retry_ms * 2 : 8000) : 1000;
     a->retry_at = now + (uint64_t)a->retry_ms * 1000000;
 }
 static void au_replace(aout *a, int route) {
-    au_dispose(a->au);
+    au_free(a);
     OSStatus st = au_create(a, route);
     if (st) LOG("[RED] audio #%d: no AudioUnit after the media services reset or the route change (status %d): this output is silent until the next route change", a->id, (int)st);
     a->unit_lost = st != 0;
     a->reset_pending = 0;
 }
 static void aout_free(aout *a) {
-    if (a->au) au_dispose(a->au);
+    au_free(a);
     if (a->notify_sem) dispatch_release(a->notify_sem);
     if (a->rel_sem) dispatch_release(a->rel_sem);
     if (a->dump) fclose(a->dump);
@@ -1792,12 +1921,13 @@ static void route_sync(int route, int moved) {
     for (int i = 0; i < AOMAX; i++) {
         aout *a = g_aos[i]; if (!a || a->reset_pending) continue;
         if (!a->au) { if (a->unit_lost) au_remake(a, route, "the route change"); continue; }
-        int want = unit_channels(a, route);
-        if (want == a->dev_ch) {
+        int want = unit_channels(a, route), want_sp = unit_spatial(a, route);
+        if (want == a->dev_ch && want_sp == a->spatial) {
             if (moved && atomic_load(&a->state) == STATE_STARTED) a->route_until = settle_until;
             continue;
         }
-        LOG("audio #%d: the output route takes %d channels now: the AudioUnit is replaced (%d → %d channels%s)", a->id, route, a->dev_ch, want, want == 2 && (a->sink_pcm || a->ch == 6) ? ", stereo fold by the host" : "");
+        LOG("audio #%d: the output route takes %d channels now: the AudioUnit is replaced (%d → %d channels%s)", a->id, route, a->dev_ch, want,
+            want_sp ? ", spatial audio for headphones" : want == 2 && (a->sink_pcm || a->ch == 6) ? ", stereo fold by the host" : "");
         au_reopen(a, route);
     }
 }
