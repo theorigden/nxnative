@@ -461,7 +461,7 @@ class EngineSource(unittest.TestCase):
         src = ENGINE.read_text()
         defined = set(re.findall(r'\bkernel void (\w+)\(', src)) | set(re.findall(r'^(?:CONV|CONV3S|UP|WINO_STAGED)\((\w+),', src, re.M))
         stock, wino = kernels_bound()
-        self.assertEqual(len(stock), 12)
+        self.assertEqual(len(stock), 13)
         self.assertEqual(len(wino), 6)
         self.assertEqual(sorted((set(stock) | set(wino)) - defined), [])
 

@@ -198,6 +198,12 @@ kernel void out_16(device const half *in [[buffer(0)]], device const half *w [[b
     }
 }
 
+// DM_NDVE_NET=0: the network's output without the network, the picture as it is (out_16 with D and the bias left out), for GPUs too slow to run it each movie frame
+kernel void plain_out(texture2d<float, access::read> rgba [[texture(0)]], texture2d<float, access::write> dst [[texture(1)]], uint2 g [[thread_position_in_grid]]) {
+    if (g.x >= dst.get_width() || g.y >= dst.get_height()) return;
+    dst.write(rgba.read(g), g);
+}
+
 // The network's input: the converted movie frame (RGBA8, 2W x 2H) packed 2x2 into 16 channels, channel 4 (2 sy + sx) + c = pixel (2x + sx, 2y + sy) channel c,
 // each the texture read's float rounded to f16 (as the game's first convolution loads it)
 kernel void pack_input(texture2d<float, access::read> img [[texture(0)]], device half *out [[buffer(1)]], constant LayerArgs &a [[buffer(4)]], uint2 g [[thread_position_in_grid]]) {
