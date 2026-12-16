@@ -507,7 +507,7 @@ HLE_FORCE("_ZN2nn2oe27SetPerformanceConfigurationEi", "set the CPU/GPU clock con
     LOG("oe::SetPerformanceConfiguration cfg=%#x (ignored)", cfg);
 }
 
-// Scripted state changes (verify lifecycle / overheat downgrade without a window): DM_OE_SCRIPT="focus=3@10,focus=1@20,opmode=0@30" (second N); bg=1 / bg=0 run the whole background round trip (see script_bg)
+// Scripted state changes (verify lifecycle / overheat downgrade without a window): DM_OE_SCRIPT="focus=3@10,focus=1@20,opmode=0@30" (second N); bg=1 / bg=0 run the whole background round trip (see script_bg), ios=1 / ios=0 the iPhone's with its pause while inactive (script_ios)
 // Time counts from the game's first notification fetch. Coexists with front end calls.
 #include <unistd.h>
 // bg=1 / bg=0: the whole "to background / back to foreground" sequence, in the same order as the scene lifecycle in front_ios.m (resign active -> enter background; enter foreground -> become active), minus the audio session reset iOS does on returning.
@@ -515,6 +515,16 @@ HLE_FORCE("_ZN2nn2oe27SetPerformanceConfigurationEi", "set the CPU/GPU clock con
 static void script_bg(int on) {
     if (on) { dm_focus_set(2); dm_focus_set(3); dm_audio_suspend(1); guest_clock_freeze_for(1, 1); dm_gfx_suspend(1); }
     else { dm_gfx_suspend(0); guest_clock_freeze_for(1, 0); dm_audio_suspend(0); dm_focus_set(2); dm_focus_set(1); }
+}
+// ios=1 / ios=0: the iPhone's round trip with its pause while inactive (front_ios.m: front_ios_inactive_pause, then the background; on the way back graphics resume only once active again)
+static void script_ios(int on) {
+    if (on) {
+        dm_focus_set(2); dm_audren_pause(1); dm_audio_pause(1); guest_clock_freeze_for(DM_CLOCK_IOS_FOCUS, 1); dm_gfx_suspend(1);   // resign active: paused
+        dm_focus_set(3); dm_audio_suspend(1); guest_clock_freeze_for(1, 1); dm_gfx_suspend(1);   // enter background
+    } else {
+        guest_clock_freeze_for(1, 0); dm_audio_suspend(0); dm_focus_set(2);   // enter foreground: still inactive, graphics stay suspended
+        dm_gfx_suspend(0); guest_clock_freeze_for(DM_CLOCK_IOS_FOCUS, 0); dm_audio_pause(0); dm_audren_pause(0); dm_focus_set(1);   // active again
+    }
 }
 static void *oe_script(void *arg) {
     char *buf = arg; uint64_t t0 = now_ns();
@@ -526,7 +536,8 @@ static void *oe_script(void *arg) {
         if (!strcmp(key, "focus")) dm_focus_set(v);
         else if (!strcmp(key, "opmode")) dm_set_opmode(v);
         else if (!strcmp(key, "bg")) script_bg(v);
-        else die("DM_OE_SCRIPT unknown key '%s' (focus / opmode / bg)", key);
+        else if (!strcmp(key, "ios")) script_ios(v);
+        else die("DM_OE_SCRIPT unknown key '%s' (focus / opmode / bg / ios)", key);
     }
     return NULL;
 }
