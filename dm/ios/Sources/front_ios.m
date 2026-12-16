@@ -1150,10 +1150,25 @@ static void save_sync_background(void) {
     });
 }
 
+// DM_PAUSE_ON_FOCUS_LOSS (on by default on iOS): while the app is inactive but on screen (Control Center, Notification Center, a system alert, the app switcher)
+// the game, its audio renderer and output and its graphics are paused, as the Mac's focus pause does, and resume when it is active again. Off, the game runs on
+// under the overlay as before. DM_FOCUS_KEEP=1 keeps it running too
+static int front_ios_pause_inactive(void) {
+    static int m = -1;
+    if (m < 0) { const char *e = getenv("DM_PAUSE_ON_FOCUS_LOSS"), *k = getenv("DM_FOCUS_KEEP"); m = (k && atoi(k)) ? 0 : e ? atoi(e) != 0 : 1; }
+    return m;
+}
+static int g_inactive_paused;
+static void front_ios_inactive_pause(int on) {
+    if (on == g_inactive_paused || (on && !front_ios_pause_inactive())) return;
+    g_inactive_paused = on;
+    if (on) { dm_audren_pause(1); dm_audio_pause(1); guest_clock_freeze_for(DM_CLOCK_IOS_FOCUS, 1); dm_gfx_suspend(1); LOG("front end: inactive (Control Center or an overlay): paused"); }
+    else { dm_gfx_suspend(0); guest_clock_freeze_for(DM_CLOCK_IOS_FOCUS, 0); dm_audio_pause(0); dm_audren_pause(0); LOG("front end: active again: resumed"); }
+}
 void front_ios_focus_event(int ev) {
     if (!g_layer) return;
     switch (ev) {
-        case 0: dm_movie_active(0); dm_gamepad_inactive(); dm_focus_set(2); break;
+        case 0: dm_movie_active(0); dm_gamepad_inactive(); dm_focus_set(2); front_ios_inactive_pause(1); break;
         case 1:
             UIApplication.sharedApplication.idleTimerDisabled = NO;
             dm_focus_set(3);
@@ -1163,7 +1178,8 @@ void front_ios_focus_event(int ev) {
             save_sync_background();
             dm_gfx_suspend(1);
             break;
-        case 2: dm_gfx_suspend(0); guest_clock_freeze_for(1, 0); front_ios_audio_session(); atomic_store_explicit(&g_audio_bg, 0, memory_order_release); front_ios_audio_apply(); dm_focus_set(2); break;
+        case 2: if (!g_inactive_paused) dm_gfx_suspend(0);   // still inactive: graphics stay suspended until active (front_ios_inactive_pause)
+                guest_clock_freeze_for(1, 0); front_ios_audio_session(); atomic_store_explicit(&g_audio_bg, 0, memory_order_release); front_ios_audio_apply(); dm_focus_set(2); break;
         case 3:   // Becoming active again also ends an interruption whose "ended" never came (not every one sends it), and retries a session that would not activate on the way back
             UIApplication.sharedApplication.idleTimerDisabled = YES;
             if (atomic_exchange_explicit(&g_audio_intr, 0, memory_order_acq_rel)) {
@@ -1172,6 +1188,7 @@ void front_ios_focus_event(int ev) {
             } else {
                 front_ios_audio_session_retry(0);
             }
+            front_ios_inactive_pause(0);
             front_ios_audio_apply(); dm_gamepad_active(); dm_focus_set(1); dm_movie_active(1);
             dm_prewarm_upload_schedule();
             break;

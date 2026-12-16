@@ -255,7 +255,7 @@ uint64_t guest_ticks(void);           // The guest's system counter on that cloc
 int dm_detclock_enabled(void);
 void guest_clock_freeze(int on);
 void dm_movie_active(int active);   // iOS movie decoder recovery waits for activation; Stop / Flush / Finalize cancel the wait
-enum { DM_CLOCK_APPLET = 5, DM_CLOCK_MAC_FOCUS = 6 };   // AlwaysSuspend library applet; Mac focus pause
+enum { DM_CLOCK_APPLET = 5, DM_CLOCK_MAC_FOCUS = 6, DM_CLOCK_IOS_FOCUS = 7 };   // AlwaysSuspend library applet; Mac focus pause; iOS pause while inactive (Control Center)
 void guest_clock_freeze_for(int reason, int on);   // Freeze by reason (hle_os.c)
 void guest_clock_read_wait(void);     // A guest read of the system counter: counts it in dm_clock_reads and waits during suspension or preparation
 void guest_clock_wait(void);          // The wait alone, for a 32-bit game's counter read, which is not counted (hle_arm32.c)
