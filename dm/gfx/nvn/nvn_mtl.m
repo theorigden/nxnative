@@ -27938,7 +27938,7 @@ static void fsp_encode(id<MTLRenderCommandEncoder> en, MTLPrimitiveType mp, cons
     int vis_on = g_vis_counting && g_vis_need && g_enc_has_vis, last = -1;
     if (vis_on) {
         for (int i = g_fsp_n - 1; i >= 0; i--) if (g_fsp_ps[i]) { last = i; break; }
-        if (last > 0 && g_enc_vis) { enc_r_visibility((id<MTL4RenderCommandEncoder>)en, MTLVisibilityResultModeDisabled, 0); g_enc_vis = 0; }
+        if (last > 0 && g_enc_vis) { enc_r_visibility((id<MTL4RenderCommandEncoder>)en, MTLVisibilityResultModeDisabled, 0); g_enc_vis = 0; g_vis_cur = -1; }
     }
     for (int i = 0; i < g_fsp_n; i++) { __unsafe_unretained id<MTLRenderPipelineState> ps = g_fsp_ps[i]; if (!ps) continue;
         // Count once per draw on its last face (matching the un-split MRT draw). Counting on the last face rather than face 0 also avoids ending a standalone
@@ -29885,6 +29885,16 @@ static id<MTLRenderPipelineState> pm_mark_pso(NvProg *pr, int use_pull, uint32_t
     hm_put_id(&g_pso, &k, ps);
     return hm_get_id(&g_pso, &k);
 }
+// Counting resumes in a new slot: Metal 4 does not allow one offset of the visibility buffer twice in one encoder (MTL4 validation aborts; without it the second
+// stretch overwrites the first's count). A query adds all its slots (g_vs), so a fresh slot loses nothing. Returns g_enc_vis's new value (0: slots used up).
+static int vis_resume(__unsafe_unretained id en) {
+    if (g_vis_n >= VIS_SLOTS) { RED_ONCE(35, "visibility slots exhausted"); g_vis_cur = -1; return 0; }
+    g_vis_cur = (int)g_vis_n++; g_vis_cur_pass = g_pass.serial;
+    if (g_nvs == g_vscap) { g_vscap = g_vscap ? g_vscap * 2 : 64; g_vs = realloc_or_die(g_vs, g_vscap * sizeof *g_vs, "the visibility slots"); }
+    g_vs[g_nvs++] = (vis_slot){(void *)CFBridgingRetain(g_vis), (uint32_t)g_vis_cur};
+    enc_r_visibility((id<MTL4RenderCommandEncoder>)en, MTLVisibilityResultModeCounting, (NSUInteger)g_vis_cur * 8);
+    return g_vis_cur + 1;
+}
 static void pm_mark_draw(__unsafe_unretained id en, NvProg *pr, int use_pull, uint32_t vbuf_bias, MTLPrimitiveType mp, int prim, const p_draw *dw,
                          const p_draw_idx *di, const trst_ent *tr, uint64_t mdx, __unsafe_unretained id<MTLRenderPipelineState> ps) {
     __unsafe_unretained id<MTLRenderPipelineState> mps = pm_mark_pso(pr, use_pull, vbuf_bias);
@@ -29900,7 +29910,7 @@ static void pm_mark_draw(__unsafe_unretained id en, NvProg *pr, int use_pull, ui
     draw_issue(en, mp, prim, dw, di, tr, mdx, 0);
     enc_r_pso(en, ps); g_enc_pso = ps;
     if (g_enc_dss) enc_r_dss(en, g_enc_dss);
-    if (vis) enc_r_visibility(en, MTLVisibilityResultModeCounting, (NSUInteger)(vis - 1) * 8);
+    if (vis) g_enc_vis = vis_resume(en);   // not at the old offset (vis_resume)
     if (!g_pm_split_draws++) MLOG("pool read marks: probe frames split late-depth draws so steady depth is preserved (DM_NVN_POOL_MARK_SPLIT)");
 }
 static int pm_split_mode(void) { static int m = -1; if (m < 0) m = sw_mode("DM_NVN_POOL_MARK_SPLIT", 1); return m; }
@@ -30274,7 +30284,7 @@ static void draw_body(const p_draw *dw, const p_draw_idx *di) {
     }
     else if (g_vis_counting && !g_vis_need) {   // no report can see this draw (vis_need_scan)
         if (!g_vis_unseen++) MLOG("occlusion queries: draws between a samples-passed report and the next reset are not counted (first in pass %llu)", g_stat_pass);
-        if (g_enc_vis) { enc_r_visibility(en, MTLVisibilityResultModeDisabled, 0); g_enc_vis = 0; } }
+        if (g_enc_vis) { enc_r_visibility(en, MTLVisibilityResultModeDisabled, 0); g_enc_vis = 0; g_vis_cur = -1; } }   // the next counted draw takes a new slot (vis_resume)
     g_stat_draw++; g_ua_rp_bar = g_fb_bar;
     if (enc_label_on() && !g_el_draws++ && pr->sh[1]) { memcpy(g_el_key, pr->sh[1]->key, 8); g_el_key[8] = 0; }
     if (__builtin_expect(passdump(), 0)) draw_passdump_cold(pr, dw, di, prim, g_ed.sc, tw, th);
@@ -33333,7 +33343,7 @@ static void clr_tri(id<MTL4RenderCommandEncoder> en, id<MTLRenderPipelineState> 
     at_addr(ft, b.gpuAddress + o, 0, "clear table slot", 0); at_addr(vt, b.gpuAddress + o + 16, 0, "clear table slot", 0);
     [en setArgumentTable:vt atStages:MTLRenderStageVertex]; [en setArgumentTable:ft atStages:MTLRenderStageFragment];
     enc_r_pso(en, ps); g_enc_pso = nil; enc_r_dss(en, ds); g_enc_dss = nil;   // the next draw sets its own again
-    if (g_enc_vis) { enc_r_visibility(en, MTLVisibilityResultModeDisabled, 0); g_enc_vis = 0; }   // not counted by an occlusion query; the next counted draw turns counting back on
+    if (g_enc_vis) { enc_r_visibility(en, MTLVisibilityResultModeDisabled, 0); g_enc_vis = 0; g_vis_cur = -1; }   // not counted by an occlusion query; the next counted draw turns counting back on, in a new slot (vis_resume)
     enc_r_viewport(en, (MTLViewport){0, 0, (double)tw, (double)th, 0, 1}); enc_r_scissor(en, sc);
     enc_r_cull(en, MTLCullModeNone); enc_r_fill(en, MTLTriangleFillModeFill); enc_r_depth_bias(en, 0, 0, 0); enc_r_depth_clip(en, YES); enc_r_stencil_ref(en, sref, sref);
     if ((id)en == (id)g_enc) {
