@@ -49,9 +49,9 @@ static const ndve_model k_ndve_m[NDVE_NM] = {
 typedef struct { uint32_t W, H, tiles_x, tiles_y; } ndve_args;
 enum { NT_X0, NT_A, NT_S16, NT_B32, NT_S32, NT_E32, NT_C64, NT_D64, NT_N };
 static const int k_ndve_t[NT_N][3] = {{960, 540, 16}, {960, 540, 16}, {960, 540, 16}, {480, 270, 32}, {480, 270, 32}, {480, 270, 32}, {240, 135, 64}, {240, 135, 64}};
-enum { NK_PACK, NK_C16, NK_C32, NK_C64, NK_D16, NK_D32, NK_U64, NK_U32, NK_OUT, NK_LUMA, NK_RS, NK_CMP, NK_N };
-static const char *k_ndve_kern[NK_N] = {"pack_input", "conv3s_16_16", "conv3s_32_32", "conv3s_64_64", "down_16_32", "down_32_64", "up_64_32", "up_32_16", "out_16", "rs_luma", "resample", "cmp_img"};
-static const int k_ndve_ry[NK_N] = {0, 4, 2, 1, 2, 1, 1, 2, 4, 0, 0, 0};
+enum { NK_PACK, NK_C16, NK_C32, NK_C64, NK_D16, NK_D32, NK_U64, NK_U32, NK_OUT, NK_LUMA, NK_RS, NK_CMP, NK_PLAIN, NK_N };
+static const char *k_ndve_kern[NK_N] = {"pack_input", "conv3s_16_16", "conv3s_32_32", "conv3s_64_64", "down_16_32", "down_32_64", "up_64_32", "up_32_16", "out_16", "rs_luma", "resample", "cmp_img", "plain_out"};
+static const int k_ndve_ry[NK_N] = {0, 4, 2, 1, 2, 1, 1, 2, 4, 0, 0, 0, 0};
 // each kernel's weights: taps, input channels, output channels (w[tap][k][n] halves), then N biases
 static const int k_ndve_shape[NK_N][3] = {{0, 0, 0}, {9, 16, 16}, {9, 32, 32}, {9, 64, 64}, {4, 16, 32}, {4, 32, 64}, {4, 64, 32}, {4, 32, 16}, {9, 16, 16}, {0, 0, 0}, {0, 0, 0}, {0, 0, 0}};
 typedef struct { int k, in, out, skip, layer; } ndve_layer;   // layer: the network dispatch it stands for, 1 to 12 (the position its key has in vid_seq5's frame)
@@ -92,6 +92,9 @@ static struct {
     uint64_t chk_net, chk_rs;   // frames compared
 } g_nd;
 static int ndve_mode(void) { static int m = -1; if (m < 0) m = sw_mode("DM_NDVE_ENGINE", 1); return m; }   // on by default; 0 off, ab (DM_AB phases)
+// DM_NDVE_NET=0 (the launcher's Movie enhancement off): the engine takes the network's dispatches but writes the picture unchanged in place of picture + the network's
+// output; the resampler still runs. The network is most of a movie frame's GPU time on a phone (about 6.6 ms of the M1 Max's 32 cores, so over 30 ms on an A17 Pro's 6)
+static int ndve_net(void) { static int m = -1; if (m < 0) { m = sw_mode("DM_NDVE_NET", 1); if (!m) MLOG("NDVE engine: DM_NDVE_NET=0: movie pictures are shown without the enhancement network"); } return m; }
 // DM_NDVE_ENGINE=check: the game's dispatches run, and the engine computes the same frame beside them into images of its own, compared with the game's (logged every 300 frames)
 static int ndve_check(void) { static int c = -1; if (c < 0) { const char *e = getenv("DM_NDVE_ENGINE"); c = e && !strcmp(e, "check"); if (c) MLOG("DM_NDVE_ENGINE=check: the game's movie network runs, and the host's beside it, compared"); } return c; }
 static int ndve_index(NvShader *cs, int m, int from) { for (int i = from; i < k_ndve_m[m].n; i++) if (!strncmp(cs->key, k_ndve_m[m].keys[i], 16)) return i; return -1; }
@@ -154,12 +157,16 @@ static id<MTLTexture> ndve_tex_id(NvShader *cs, int kind, int reg, int *id_out) 
 }
 static id<MTLTexture> ndve_tex(NvShader *cs, int kind, int reg) { return ndve_tex_id(cs, kind, reg, NULL); }
 // The network: 13 kernels in one compute encoder, ordered by barriers; input = the picture the last layer reads, output = the image it writes
-static void ndve_encode(id<MTLTexture> rgba, id<MTLTexture> out, uint64_t wgpu, int m) {
+static void ndve_encode(id<MTLTexture> rgba, id<MTLTexture> out, uint64_t wgpu, int m, int plain) {
     rp_end(); if (g_blit) { enc_b_end(g_blit); g_blit = nil; }
     id<MTL4ComputeCommandEncoder> ce = (id<MTL4ComputeCommandEncoder>)enc_c_begin();   // waits for the work before it (queue barrier)
     [ce setArgumentTable:g_nd.at];
     id<MTL4ArgumentTable> at = g_nd.at;
-    for (int i = 0; i < NDVE_NL; i++) {
+    if (plain) {   // DM_NDVE_NET=0
+        [ce setComputePipelineState:g_nd.ps[NK_PLAIN]]; [at setTexture:rgba.gpuResourceID atIndex:0]; [at setTexture:out.gpuResourceID atIndex:1];
+        [ce dispatchThreadgroups:MTLSizeMake((out.width + 31) / 32, (out.height + 7) / 8, 1) threadsPerThreadgroup:MTLSizeMake(32, 8, 1)];
+    }
+    for (int i = 0; i < (plain ? 0 : NDVE_NL); i++) {
         const ndve_layer *L = &k_ndve_l[i];
         if (i) [ce barrierAfterEncoderStages:MTLStageDispatch beforeEncoderStages:MTLStageDispatch visibilityOptions:resource_vis()];
         [ce setComputePipelineState:g_nd.ps[L->k]];
@@ -307,7 +314,7 @@ static int ndve_engine_dispatch(NvShader *cs, int mi) {
     if (rgba_id != g_nd.pic) return ndve_fail(cs, "the picture added to the network's output is not the one its first layer read");
     if (!mtl_gpu_addr(g_nd.w0, M->wbytes, &wb, &wo, &wgpu)) return ndve_fail(cs, "the weight table is in no memory pool");
     if (chk && !g_nd.shadow) g_nd.shadow = ndve_shadow(out);
-    ndve_encode(rgba, chk ? g_nd.shadow : out, wgpu, m);
+    ndve_encode(rgba, chk ? g_nd.shadow : out, wgpu, m, !chk && !ndve_net());
     if (chk) g_nd.game_out = out;   // compared once the game's last layer has written it: at the resampler, or at the next frame's first layer
     g_nd.pos = M->resampler >= 0 ? 13 : 0;   // the resampler next, or the sequence is over
     if (!g_nd.frames++) MLOG("NDVE engine: first movie frame of %s by the engine (%llu dispatches skipped)", M->name, (unsigned long long)g_nd.skipped);
