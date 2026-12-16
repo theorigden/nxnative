@@ -692,6 +692,7 @@ static void test_focus_pause(void) {
     dm_audio_pause(0);
 }
 int main(void) {
+    setenv("DM_AUDIO_SPATIAL", "0", 1);   // the headphone route and its mixer are t_audio_spatial's
     test_focus_pause();
     setenv("DM_AUDIO", "1", 1); unsetenv("DM_DBG_AU_FRAMES");
     test_route_without_output();

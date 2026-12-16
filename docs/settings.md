@@ -3,7 +3,7 @@
 The screen before the game starts shows the settings the game supports. A setting that only matters while another is on appears under it and disappears when that one is turned off. Tap **Play** to start; the app remembers your choices for the next start. All settings are on one scrollable screen, under **Game**, **Controls** and **Performance**. Tap a menu or move a slider there; no settings page needs opening. **Upscaling** is in **Game**, beside **Console mode**. A Mac app shows the same settings in a [window of its own](#the-mac-settings-window).
 
 - [Tested defaults](#tested-defaults)
-- [Game](#game): [Frame rate](#frame-rate), [Frame generation](#frame-generation), [Render scale](#render-scale), [Console mode](#console-mode), [TV resolution](#tv-resolution), [Upscaling](#upscaling), [Game's upscaler](#games-upscaler), [HDR](#hdr), [Texture filtering](#texture-filtering), [Game language](#game-language), [Mute sound](#mute-sound), [Custom viewport](#custom-viewport), [Rotation](#rotation), [Frame-rate counter](#frame-rate-counter)
+- [Game](#game): [Frame rate](#frame-rate), [Frame generation](#frame-generation), [Render scale](#render-scale), [Console mode](#console-mode), [TV resolution](#tv-resolution), [Upscaling](#upscaling), [Game's upscaler](#games-upscaler), [HDR](#hdr), [Texture filtering](#texture-filtering), [Game language](#game-language), [Mute sound](#mute-sound), [Spatial audio on headphones](#spatial-audio-on-headphones), [HDMI surround](#hdmi-surround), [Custom viewport](#custom-viewport), [Rotation](#rotation), [Frame-rate counter](#frame-rate-counter)
 - [Controls](#controls): [Touch feedback](#touch-feedback), [Menu button](#menu-button), [Game rumble](#game-rumble), [Rumble strength](#rumble-strength), [Rumble cutoff](#rumble-cutoff), [Press a button to join](#press-a-button-to-join), [Buttons by letter](#buttons-by-letter), [Keyboard mode](#keyboard-mode), [Controllers in the background](#controllers-in-the-background)
 - [Performance](#performance): [Frame buffering](#frame-buffering), [Metal 4 pipelines](#metal-4-pipelines), [Pipeline prebuild](#pipeline-prebuild), [Encode thread](#encode-thread), [Hold frames when late](#hold-frames-when-late), [Movie enhancement](#movie-enhancement), [Performance HUD](#performance-hud), [Reset to tested defaults](#reset-to-tested-defaults)
 - [The Mac settings window](#the-mac-settings-window): [Display mode](#display-mode), [Pause when not in focus](#pause-when-not-in-focus)
@@ -115,6 +115,14 @@ The game's own languages. The app was packed with one of them; pick another here
 ### Mute sound
 
 Off by default. Silences the game's audio while keeping the game running at normal pace. Toggle it while playing from **Window › Mute Sound** (⌘⇧M) on the Mac or **Mute sound** in the iPhone and iPad in-game menu (which also lets other apps' music or podcasts keep playing). Your choice is remembered for the next start; `DM_AUDIO_MUTE` in `env.txt` or the launch environment still takes precedence.
+
+### Spatial audio on headphones
+
+On by default. On headphones the game is told it plays on a 5.1 system, as a Switch docked to a surround TV, and the front, centre, LFE and back channels it mixes are rendered around you through Apple's spatial audio. AirPods and Beats that have head tracking keep the sound in place as you turn your head, and a personalized spatial audio profile is used when you have set one up. On the Mac this covers Bluetooth headphones and headphones in the built-in jack (a Bluetooth speaker counts as headphones too; turn this off for one); on the iPhone and iPad, wired headphones and AirPods or Beats with Spatial Audio not set to Off in Control Center. Plugging in or removing headphones switches while you play. Off, headphones get the game's stereo mix. A TV or receiver set up for 5.1 gets the six channels as they are whatever this setting says (on the Mac: Audio MIDI Setup, Configure Speakers; on the iPhone and iPad: **HDMI surround**).
+
+### HDMI surround
+
+iPhone and iPad, **Stereo** by default. **5.1 surround** sends six channels to a TV or receiver connected over HDMI that reports it can play them, and the game is told it plays on a 5.1 system. Some USB-C HDMI adapters and TVs report six channels and then play nothing: choose **Stereo** for them. The Mac decides from the speaker layout of its output device and needs no setting.
 
 ### Custom viewport
 
@@ -375,6 +383,8 @@ A line like `DM_PRESENT_SNAP=0` in `Documents/env.txt` (in the Files app, under 
 | TV resolution | `DM_DISPLAY_RES` | `auto`, `720`, `1080`, `1440`, `2160` (docked Switch 2 games: what `vi` and `oe` report as the TV) |
 | Game language | `DM_LANG` | a language code, such as `ja` |
 | Mute sound | `DM_AUDIO_MUTE` | `1` muted, `0` unmuted |
+| Spatial audio on headphones | `DM_AUDIO_SPATIAL` | `1` on, `0` off |
+| HDMI surround (iPhone, iPad) | `DM_AUDIO_CHANNELS` | `2` stereo, `6` 5.1 when the route takes six channels |
 | Display mode (Mac) | `DM_FULLSCREEN` | `1` fullscreen, `0` a window |
 | Pause when not in focus | `DM_PAUSE_ON_FOCUS_LOSS` | `1` on, `0` off |
 | Screen (Mac) | `DM_SCREEN` | the screen the window opens and goes fullscreen on: its display ID (`NSScreenNumber`), `#<n>` for its 0-based index in macOS's screen list (`#0` the main one), or a part of its name, any case (`DELL`); unset, macOS places it |

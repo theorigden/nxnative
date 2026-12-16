@@ -165,6 +165,7 @@ _Static_assert(sizeof(aout_buf) == 40 && offsetof(aout_buf, ptr) == 0x08 && offs
 void dm_audio_route_changed(void);   // the output route changed: update channel layout and watch for stalled callbacks (hle_audio.c)
 int dm_audio_output_channels(void);   // the output route: 6 on a Mac device whose preferred speaker layout maps surround (5.0 / 5.1+) onto its outputs (iOS: six session channels), else 2 (hle_audio.c); reads the device on a host stack
 int dm_audio_route(void);             // cached route, initialized on the calling host stack (hle_audio.c)
+int dm_audio_spatial_enabled(void);   // DM_AUDIO_SPATIAL: headphone routes take 5.1 through spatial audio (hle_audio.c)
 // In-process DeviceSink PCM: L R C LFE Ls Rs, followed by the stereo fold made before clamping/resampling.
 // Both representations stay queued together; a device route change selects one without losing the original mix.
 enum { DM_AUDIO_SINK_CHANNELS = 8 };

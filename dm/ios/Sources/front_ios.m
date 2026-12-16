@@ -879,6 +879,8 @@ void front_ios_audio_session(void) {
     if (![s setCategory:AVAudioSessionCategoryPlayback withOptions:opts error:&e]) LOG("[RED] audio session category could not be set: %s", e.localizedDescription.UTF8String);
     [s setPreferredSampleRate:48000 error:nil];
     if (![s setPreferredIOBufferDuration:0.005 error:&e]) LOG("[RED] audio session I/O buffer duration could not be set: %s", e.localizedDescription.UTF8String);
+    // The game's 5.1 is multichannel content: on AirPods the host renders it with its own spatial mixer (DM_AUDIO_SPATIAL), and the system is told so
+    if (![s setSupportsMultichannelContent:YES error:&e]) LOG("audio session: multichannel content not declared: %s", e.localizedDescription.UTF8String);
     g_session_off = ![s setActive:YES error:&e];
     if (g_session_off) LOG("[RED] audio session activation failed: %s", e.localizedDescription.UTF8String);
     LOG("audio session: sample rate %.0f Hz, I/O buffer %.2f ms (asked for 5 ms)", s.sampleRate, s.IOBufferDuration * 1000);
@@ -886,6 +888,15 @@ void front_ios_audio_session(void) {
 }
 // The channels the route takes now (hle_audio.c decides the output from it: six only when the session has six)
 int dm_ios_output_channels(void) { return (int)AVAudioSession.sharedInstance.outputNumberOfChannels; }
+// Whether the route is headphones the host renders 5.1 for through spatial audio (hle_audio.c, DM_AUDIO_SPATIAL): wired headphones, or a Bluetooth or AirPlay output that
+// has spatial audio on (AirPods and Beats with Spatial Audio not set to Off in Control Center). Other Bluetooth outputs may be speakers, so they stay stereo
+int dm_ios_output_headphones(void) {
+    for (AVAudioSessionPortDescription *p in AVAudioSession.sharedInstance.currentRoute.outputs) {
+        if ([p.portType isEqualToString:AVAudioSessionPortHeadphones]) return 1;
+        if (p.spatialAudioEnabled) return 1;
+    }
+    return 0;
+}
 
 // Real audio output is suspended (the silent sink paces the game) while the app is in the background or another audio session has interrupted ours (Siri, an alarm, a call).
 // Without the interruption observer the AudioUnits stayed "started" while iOS no longer called them, and a game waiting for its buffers back lost its sound until restart.
@@ -922,10 +933,18 @@ static void front_ios_audio_watch(void) {
         if (!moved && reason == AVAudioSessionRouteChangeReasonCategoryChange) return;
         int old_channels = dm_audio_route();
         front_ios_audio_channels(session);
-        if (moved || (session.outputNumberOfChannels >= 6 ? 6 : 2) != old_channels) {
+        // Spatial audio on headphones also tells games six channels on a two-channel session
+        int now_channels = session.outputNumberOfChannels >= 6 || (dm_audio_spatial_enabled() && dm_ios_output_headphones()) ? 6 : 2;
+        if (moved || now_channels != old_channels) {
             LOG("audio session: output route changed (reason %lu)", (unsigned long)reason);
             dm_audio_route_changed();
         }
+    }];
+    // Spatial Audio turned on or off for the AirPods in Control Center: the route may now take 5.1 for headphones, or no longer
+    [nc addObserverForName:AVAudioSessionSpatialPlaybackCapabilitiesChangedNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
+        (void)n; if (!dm_audio_spatial_enabled()) return;
+        LOG("audio session: spatial audio %s on the route", dm_ios_output_headphones() ? "available" : "not available");
+        dm_audio_route_changed();
     }];
     [nc addObserverForName:AVAudioSessionMediaServicesWereResetNotification object:nil queue:NSOperationQueue.mainQueue usingBlock:^(NSNotification *n) {
         (void)n; LOG("audio session: the media services were reset; setting the session and the outputs up again");
