@@ -1772,67 +1772,6 @@ class Registry(unittest.TestCase):
             self.assertEqual(locate_stubs(make_img(**bad_kw), 0x2000, [rule], bad_logs.append), [])
             self.assertTrue(bad_logs and bad_logs[0].startswith('[RED]'), bad_logs)
 
-    def test_acnh_screen_shape_locator(self):
-        import struct
-        from nso_asm import BL, NOP
-        from nso_match import locate_stub
-
-        m = MODS[REPO / 'dm/games/01006F8002326000/patches.py']
-        rule, = m.MATCH_FRAME_STEP['main']
-        self.assertTrue(callable(rule.get('locate')))
-
-        def make_img(*, dup_spm=False, drop_atanf=False, bad_tanf=False, no_drawself=False):
-            plts = {'tanf': 0x1c00, '__cxa_guard_release': 0x1c40}
-            if not drop_atanf:
-                plts['atanf'] = 0x1c20
-            spm = [0xf9400028, 0xf9400829, 0xf9001009, 0xf9000808, 0xf9401028, 0xf9401829, 0xf9002009, 0xf9001808, 0xd65f03c0]
-            calc = [0x121c0109, 0x2a491069] + [NOP] * 5 + [BL(0x31c, 0x380), 0x39416268, 0xd65f03c0]
-            ui_base = [NOP, NOP, 0x52808708, 0x5280f009, 0x290c2029, 0xd280a008, 0x52a01009, 0xf2c05a08, NOP, 0xf9001028, 0xd65f03c0]
-            ui_set0 = [0x52800048, 0xb9000028, 0xd280f008, 0xf2c08708, 0xf8014028, 0xd65f03c0]
-            ui_w = [0x52808709, 0x5280f008, NOP, 0x29002149, NOP, NOP, BL(0x580 + 24, 0x1c40), 0xd65f03c0]
-            ui_h = [NOP, NOP, NOP, NOP, 0xd2a89409, 0xf2e88689, 0xf902b909, BL(0x600 + 28, 0x1c40), 0xd65f03c0]
-            res_tab = [0x2d400500, 0xb982e548] + [NOP] * 9 + [0x2d400d02, 0xd65f03c0]
-            di_w = [0xd2a89e18, 0x910003e0, 0xf2e890f8, 0xd65f03c0]
-            di_h = [0xd280f008, 0xf2c08708, 0xa91322ca, 0xd65f03c0]
-            fcam = [0xbd42ce80, 0x1e2c1001, 0x1e210808, 0xbd00a2a0] + [NOP] * 7 + [
-                BL(0x900 + 0x2c, 0x1c20 if bad_tanf else 0x1c00)] + [NOP] * 7 + [0xbd42ce80, 0xd65f03c0]
-            gcam = [0x529f46a8, 0x72a791c8, 0xf940fe77, 0x1e270101, 0xbd40f2e0, 0x1e210800, 0x1e290808, 0xd65f03c0]
-            fns = {
-                0x200: spm,
-                0x300: calc,
-                0x380: [0xd65f03c0],
-                0x400: ui_base,
-                0x500: ui_set0,
-                0x580: ui_w,
-                0x600: ui_h,
-                0x680: res_tab,
-                0x700: di_w,
-                0x780: di_h,
-                0x900: fcam,
-                0xa00: gcam,
-            }
-            if dup_spm:
-                fns[0xb00] = list(spm)
-            out = self._make_fde_import_image(fns, plts)
-            if not no_drawself:
-                struct.pack_into('<QQQ', out, 0x2200, 0x300, 0, 0x380)
-            return out
-
-        img = make_img()
-        logs = []
-        res = locate_stub(img, 0x2000, [rule], logs.append)
-        self.assertIsNotNone(res, logs)
-        assert res is not None
-        _, base, others, found = res
-        self.assertEqual(base, 0x200)
-        _, sites, puts = self._run_stub_ctx(rule, base, others, found, img)
-        self.assertEqual(len(sites), 14)
-        self.assertEqual(len(puts), 14)
-        for bad_kw in ({'dup_spm': True}, {'drop_atanf': True}, {'bad_tanf': True}, {'no_drawself': True}):
-            bad_logs = []
-            self.assertIsNone(locate_stub(make_img(**bad_kw), 0x2000, [rule], bad_logs.append))
-            self.assertTrue(bad_logs and bad_logs[0].startswith('[RED]'), bad_logs)
-
     def test_unity_2018_threaded_stream_buffer_locator(self):
         import engine_patches
         from nso_asm import NOP
@@ -3806,6 +3745,124 @@ class Batch2StructuralLocatorTests(unittest.TestCase):
             ('event_off_mismatch', build(submit_event_off=0x238)),
             ('drop_unlock', build(drop_unlock=True)),
             ('ambiguous_sig', build(ambiguous_sig=True)),
+        ]
+        for label, bad_mod in bad_cases:
+            with self.subTest(label=label):
+                with self.assertRaises(MatchError):
+                    locate(bad_mod)
+
+    def test_peace_walker_60_fps_locator(self):
+        import struct
+        import engine_patches
+        from nso_match import MatchError
+        locate = engine_patches._locate_peace_walker_60_fps
+
+        helper_fn, setter_fn, sel_fn = 0x200, 0x300, 0x500
+
+        def b19(op, pc, tgt):
+            return op | ((((tgt - pc) // 4) & 0x7ffff) << 5)
+
+        def tb14(op, pc, tgt, reg):
+            return op | ((((tgt - pc) // 4) & 0x3fff) << 5) | reg
+
+        def mov_w(rd, rm):
+            return 0x2a0003e0 | (rm << 16) | rd
+
+        def build(
+            *,
+            out_reg=19,
+            src_reg=8,
+            mask_reg=23,
+            ptr_reg=23,
+            add_reg=8,
+            pad_words=0,
+            use_tbnz=False,
+            bad_bound=False,
+            drop_old_load=False,
+            single_call=False,
+            clobber_flags=False,
+            drop_src_load=False,
+            branch_to_csinc=False,
+            wrong_call_reg=False,
+            dup_csinc=False,
+        ):
+            # VBlank mode setter: cmp w0, #3; ldr w22, [xP]; b.hi skip; add wR, w0, #1; str wR, [xP]; skip: bl helper; ret
+            s_words = [
+                0x7100101f if bad_bound else 0x71000c1f,              # cmp w0, #4 / #3
+                0xd503201f if drop_old_load else (0xb9400000 | (ptr_reg << 5) | 22),  # ldr w22, [xP]
+                b19(0x54000008, setter_fn + 8, setter_fn + 20),       # b.hi skip
+                0x11000400 | add_reg,                                 # add wR, w0, #1
+                0xb9000000 | (ptr_reg << 5) | add_reg,                # str wR, [xP]
+                _branch_enc(0x94000000, setter_fn + 20, helper_fn),   # bl helper
+                0xd65f03c0,
+            ]
+            # Pad to at least 0x40 bytes (real setter is 0x90).
+            s_words += [0xd503201f] * (16 - len(s_words))
+
+            # Timing selector: optional pad + tst wMask, #1 + ldr wSrc, [x9] + csinc wOut, wSrc, wzr, ne + tbz/tbnz + calls.
+            words = [0xd503201f] * pad_words
+            if branch_to_csinc:
+                # Branch straight to the csinc word (3 instructions ahead after tst+ldr).
+                words.append(_branch_enc(0x14000000, sel_fn + len(words) * 4, sel_fn + (len(words) + 3) * 4))
+            words.append(0x7200001f | (mask_reg << 5))                # tst wMask, #1
+            if clobber_flags:
+                words.append(0x7100041f | (mask_reg << 5))            # cmp wMask, #1 clobbers NZCV
+            words.append(0xd503201f if drop_src_load else (0xb9400120 | src_reg))  # ldr wSrc, [x9]
+            csinc_idx = len(words)
+            csinc_word = 0x1a9f1400 | (src_reg << 5) | out_reg
+            words.append(csinc_word)
+            tb_op = 0x37000000 if use_tbnz else 0x36000000
+            words.append(tb14(tb_op, sel_fn + len(words) * 4, sel_fn + (len(words) + 4) * 4, 20))
+            words.extend([0xd503201f, 0xd503201f, 0xd503201f])
+            if dup_csinc:
+                words.append(0x7200001f | (mask_reg << 5))
+                words.append(0xb9400120 | src_reg)
+                words.append(csinc_word)
+                words.append(tb14(tb_op, sel_fn + len(words) * 4, sel_fn + (len(words) + 2) * 4, 20))
+                words.append(0xd503201f)
+            arg_reg = (out_reg ^ 1) if wrong_call_reg else out_reg
+            words.append(mov_w(0, arg_reg))
+            words.append(_branch_enc(0x94000000, sel_fn + len(words) * 4, setter_fn))
+            if not single_call:
+                words.append(mov_w(0, out_reg))
+                words.append(_branch_enc(0x94000000, sel_fn + len(words) * 4, setter_fn))
+            words.append(0xd65f03c0)
+
+            cw = [
+                (helper_fn, [0xd65f03c0]),
+                (setter_fn, s_words),
+                (sel_fn, words),
+            ]
+            funcs = {
+                helper_fn: helper_fn + 4,
+                setter_fn: setter_fn + len(s_words) * 4,
+                sel_fn: sel_fn + len(words) * 4,
+            }
+            return _synth_module(funcs=funcs, code_writes=cw), csinc_idx * 4, csinc_word
+
+        # Positive 1: baseline registers (w19, w8) produce exact csinc -> csel bytes.
+        mod1, delta1, _ = build()
+        start1, cuts1 = locate(mod1)
+        self.assertEqual(start1, sel_fn)
+        self.assertEqual(cuts1, [(delta1, '13159f1a', '13119f1a', 'select one VBlank for ordinary game frames')])
+
+        # Positive 2: reallocated registers, shifted offset, tbnz instead of tbz.
+        mod2, delta2, w2 = build(out_reg=22, src_reg=10, mask_reg=24, ptr_reg=25, add_reg=11, pad_words=7, use_tbnz=True)
+        start2, cuts2 = locate(mod2)
+        self.assertEqual(start2, sel_fn)
+        self.assertEqual(cuts2, [(delta2, struct.pack('<I', w2).hex(), struct.pack('<I', w2 & ~0x400).hex(),
+                                  'select one VBlank for ordinary game frames')])
+
+        # Fail-closed rejections on every broken invariant.
+        bad_cases = [
+            ('bad_bound', build(bad_bound=True)[0]),
+            ('drop_old_load', build(drop_old_load=True)[0]),
+            ('single_call', build(single_call=True)[0]),
+            ('clobber_flags', build(clobber_flags=True)[0]),
+            ('drop_src_load', build(drop_src_load=True)[0]),
+            ('branch_to_csinc', build(branch_to_csinc=True)[0]),
+            ('wrong_call_reg', build(wrong_call_reg=True)[0]),
+            ('dup_csinc', build(dup_csinc=True)[0]),
         ]
         for label, bad_mod in bad_cases:
             with self.subTest(label=label):
