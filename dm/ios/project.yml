@@ -105,6 +105,8 @@ schemes:
       # Run installs and launches without lldb: the host takes its own EXC_BAD_ACCESS faults (dirty-page tracking, docs/agents/05-debugging.md),
       # and Xcode's debugger stops the game at each one, a frozen white screen. Debug executable in the scheme turns it back on.
       debugEnabled: false
+      # Metal API validation off too: Xcode turns it on for Run, which slows every Metal call and aborts on the first rule broken (MTL4Debug* encoders in the log).
+      enableGPUValidationMode: disabled
     profile:
       config: Release
     archive:
