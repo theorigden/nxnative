@@ -102,6 +102,9 @@ schemes:
         DmIOS: all
     run:
       config: Release
+      # Run installs and launches without lldb: the host takes its own EXC_BAD_ACCESS faults (dirty-page tracking, docs/agents/05-debugging.md),
+      # and Xcode's debugger stops the game at each one, a frozen white screen. Debug executable in the scheme turns it back on.
+      debugEnabled: false
     profile:
       config: Release
     archive:
