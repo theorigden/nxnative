@@ -225,6 +225,11 @@ static double g_link_hold_until; static uint64_t g_link_hold_tick, g_link_held; 
 static int g_pq_inflight;   // Under g_pq_mu: number of presents committed to the GPU whose completion callback has not arrived yet
 static _Atomic int g_link_presenting;   // Display-link callbacks that have taken a frame but have not finished handing it off
 static _Atomic int g_present_suspended;
+// The resume's media time (CACurrentMediaTime, as bits) and the last display-link present: a link update meant for a refresh before the resume was delivered before the suspend, and its
+// drawable may not become ready again (see link_update_stale)
+static _Atomic uint64_t g_present_resume_bits, g_link_last_ticket, g_link_last_target_bits, g_link_last_at_bits, g_link_stale_n;
+static double bits_dbl(uint64_t b) { double d; memcpy(&d, &b, sizeof d); return d; }
+static uint64_t dbl_bits(double d) { uint64_t b; memcpy(&b, &d, sizeof b); return b; }
 static NSMutableArray *g_ext_retire;   // Under g_pq_mu: released external textures (mtl_ext_tex_release) waiting for the presents in flight; retired when g_pq_inflight reaches 0
 static void ext_retire(NSArray *textures);
 #define EXT_SERIAL (1ull << 62)   // mtl_ext_tex's serials: external producers' textures, which the present path owns (never pinned, never on the deferred-release queue)
@@ -34559,6 +34564,7 @@ static void link_drain_note(double cb, double age, double tick, int dropped, dou
     if (k & LINK_DRAIN_LATCH) g_link_latch_misses = 0;   // its early frames show the presents come in time again: the end of the drain latches whatever the give-up said
 }
 static struct timespec link_deadline(uint64_t ns);
+static int link_update_stale(CAMetalDisplayLinkUpdate *update);
 @implementation NvMetalDisplayLinkDelegate
 - (void)metalDisplayLink:(CAMetalDisplayLink *)link needsUpdate:(CAMetalDisplayLinkUpdate *)update {
     (void)link;
@@ -34602,7 +34608,7 @@ static struct timespec link_deadline(uint64_t ns);
         int newer = !hold && g_pq_read != g_pq_in;
         pq_item ow = g_fg_owe; uint64_t tk = g_fg_owe_tk;
         g_fg_owe.src = NULL; g_fg_owed = 0;
-        if (!newer && !atomic_load(&g_present_suspended)) {
+        if (!newer && !atomic_load(&g_present_suspended) && !link_update_stale(update)) {
             if (!(++g_fg_shown % 1800)) MLOG("frame generation on the display link: %llu generated frames shown, each followed by its present's own picture; %llu of those skipped for a newer present; "
                                              "presents shown without theirs while frames dropped: %llu late or after a late one, %llu taken over dropped ones or after them", (unsigned long long)g_fg_shown, (unsigned long long)g_fg_late,
                                              (unsigned long long)g_fg_paused_late, (unsigned long long)g_fg_paused_behind);
@@ -34611,7 +34617,7 @@ static struct timespec link_deadline(uint64_t ns);
             g_fg_owing = 1; uint64_t p0 = now_ns(), a0 = g_present_alloc_wait_ns;
             @autoreleasepool {
                 id<MTLTexture> osrc = ow.src ? CFBridgingRelease(ow.src) : nil; ow.src = NULL;
-                if (!atomic_load(&g_present_suspended) && osrc) present_now(osrc, ow.t.serial, 0, ow.frame, tk, ow.crop, ow.ev_val, ow.flags, update.drawable, update.targetPresentationTimestamp, 0, ow.snap_v, 0, NULL);
+                if (!atomic_load(&g_present_suspended) && !link_update_stale(update) && osrc) present_now(osrc, ow.t.serial, 0, ow.frame, tk, ow.crop, ow.ev_val, ow.flags, update.drawable, update.targetPresentationTimestamp, 0, ow.snap_v, 0, NULL);
             }
             g_fg_owing = 0;
             atomic_fetch_sub(&g_link_presenting, 1);
@@ -34710,8 +34716,9 @@ static struct timespec link_deadline(uint64_t ns);
             show_src = it.src ? CFBridgingRelease(it.src) : nil; it.src = NULL;
         }
         uint64_t pin_ser = it.t.serial < EXT_SERIAL ? it.t.serial : 0; int pin_handed = 0;
-        submitted = !atomic_load(&g_present_suspended) && show_src && present_now(show_src, gen ? it.gen : it.t.serial, it.period, it.frame, ticket, it.crop, it.ev_val, it.flags, update.drawable, update.targetPresentationTimestamp, latched_now ? update.targetTimestamp : 0, it.snap_v, pin_ser, &pin_handed);
+        submitted = !atomic_load(&g_present_suspended) && !link_update_stale(update) && show_src && present_now(show_src, gen ? it.gen : it.t.serial, it.period, it.frame, ticket, it.crop, it.ev_val, it.flags, update.drawable, update.targetPresentationTimestamp, latched_now ? update.targetTimestamp : 0, it.snap_v, pin_ser, &pin_handed);
         if (pin_ser && !pin_handed) mtl_tex_unpin(pin_ser);
+        if (submitted) { atomic_store(&g_link_last_ticket, ticket); atomic_store(&g_link_last_target_bits, dbl_bits(update.targetPresentationTimestamp)); atomic_store(&g_link_last_at_bits, dbl_bits(CACurrentMediaTime())); }
     }
     g_link_latch_health.prev = submitted && latched_now;
     g_link_hold_until = submitted && hold_ticks >= 2 ? tick_time + hold_ticks * tick_period : 0;
@@ -34947,7 +34954,20 @@ static void present_drop_for_suspend(void) {
     }
     pthread_mutex_unlock(&g_pq_mu);
 }
-void mtl_set_present_suspended(int on) { atomic_store(&g_present_suspended, on != 0); if (on) gpu_keep_wake(); }
+void mtl_set_present_suspended(int on) {
+    if (!on) { double t = CACurrentMediaTime(); uint64_t b; memcpy(&b, &t, sizeof b); atomic_store(&g_present_resume_bits, b); }
+    atomic_store(&g_present_suspended, on != 0); if (on) gpu_keep_wake();
+}
+// A display-link update for a refresh before graphics resumed came before the suspend: on the iPhone a callback can be stopped with its update when the app is suspended and go on after it
+// returns, and the drawable it carries is the layer's from before the background. The present's waitForDrawable on the game's queue then never ended, and every submission after it waited
+// with it: no error, the main fence stopped and the game froze about 20 frames after coming back (Ocarina of Time, a background trip during a movie). Such an update presents nothing
+static int link_update_stale(CAMetalDisplayLinkUpdate *update) {
+    double resumed = bits_dbl(atomic_load(&g_present_resume_bits));
+    if (!(resumed > 0 && update.targetPresentationTimestamp < resumed)) return 0;
+    uint64_t n = atomic_fetch_add(&g_link_stale_n, 1);
+    if (n < 4) MLOG("display link: an update for %.1f ms before graphics resumed (its drawable is from before the suspend) presents nothing (%llu so far)", (resumed - update.targetPresentationTimestamp) * 1e3, (unsigned long long)n + 1);
+    return 1;
+}
 void mtl_drop_queued_presents(void) {
     pthread_mutex_lock(&g_pq_mu);
     fg_owe_clear_locked();
@@ -35880,6 +35900,11 @@ void mtl_wait_state_dump(void) {
          (unsigned long long)__atomic_load_n(&g_pq_done, __ATOMIC_RELAXED), __atomic_load_n(&g_pq_inflight, __ATOMIC_RELAXED),
          __atomic_load_n(&g_link_owns_layer, __ATOMIC_RELAXED), atomic_load(&g_present_suspended), atomic_load(&g_present_discard),
          g_cb != nil, atomic_load(&g_sub_thread_set));
+    double now = CACurrentMediaTime(), resumed = bits_dbl(atomic_load(&g_present_resume_bits));
+    if (atomic_load(&g_link_last_ticket))
+        MLOG("wait points: last display-link present ticket %llu, for %.1f ms before it was handed over, %.0f ms ago; graphics resumed %.0f ms ago%s; stale link updates skipped %llu",
+             (unsigned long long)atomic_load(&g_link_last_ticket), (bits_dbl(atomic_load(&g_link_last_at_bits)) - bits_dbl(atomic_load(&g_link_last_target_bits))) * 1e3,
+             (now - bits_dbl(atomic_load(&g_link_last_at_bits))) * 1e3, resumed > 0 ? (now - resumed) * 1e3 : -1.0, resumed > 0 ? "" : " (never suspended)", (unsigned long long)atomic_load(&g_link_stale_n));
     if (done < fence) cbs_fly_report_trylock(done + 1);
 }
 uint64_t mtl_alloc_shares(void) { return g_alloc_shares; }   // main submissions that began in the allocator of the one before them
