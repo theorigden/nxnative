@@ -30,6 +30,8 @@ DM_HDR	choice	0=Off,1=BT.2446,2=Game's HDR?vi-hdr	0	always	Game	HDR	Brighter pic
 DM_NVN_ANISO	choice	0=Game default,2=2x,4=4x,8=8x,16=16x	0	platform:mac&gfxapi:nvn	Game	Texture filtering	Sharper ground and walls seen at an angle. 16x costs little on a Mac.
 DM_LANG	choice	languages	build:DM_LANG	languages>1	Game	Game language		level=basic
 DM_AUDIO_MUTE	toggle	-	0	always	Game	Mute sound
+DM_AUDIO_SPATIAL	toggle	-	1	always	Game	Spatial audio on headphones	Plays the game's 5.1 surround around you on AirPods, Beats and other headphones, with head tracking where they have it.
+DM_AUDIO_CHANNELS	choice	2=Stereo,6=5.1 surround	2	platform:ios	Game	HDMI surround	Sends 5.1 to a TV or receiver that plays it. Some adapters and TVs go silent with it: choose Stereo then.
 DM_FULLSCREEN	choice	0=Window,1=Fullscreen	0	platform:mac	Game	Display mode		level=basic
 DM_PAUSE_ON_FOCUS_LOSS	toggle	-	0	platform:mac	Game	Pause when the game window loses focus	Suspends the game, graphics, and audio until its window is active again.
 DM_VIEWPORT_CUSTOM	toggle	-	0	platform:ios	Game	Custom viewport	Sizes and moves the landscape picture while keeping its shape and the touch controls in place.
