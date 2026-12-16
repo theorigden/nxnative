@@ -2414,9 +2414,9 @@ void front_run(void (*guest)(void)) {
             win.collectionBehavior = NSWindowCollectionBehaviorFullScreenPrimary;
         }
         // Scripted controller input and DM_PAD_BACKGROUND=1 reach the game independently of the Mac key window. Keep the guest in focus by default so a desktop
-        // focus change cannot pause or freeze its world while a script or background controller plays it. DM_FOCUS_KEEP=0 opts back into desktop focus changes.
+        // focus change cannot pause or freeze its world while a script or background controller plays it, or while the player has the pause on focus loss off (front_mac_keep_focus). DM_FOCUS_KEEP=0 opts back into desktop focus changes.
         g_focus_keep = front_mac_keep_focus(getenv("DM_FOCUS_KEEP"), getenv("DM_KEYS"), getenv("DM_CTL"),
-                                            front_mac_pad_background(getenv("DM_PAD_BACKGROUND")));
+                                            front_mac_pad_background(getenv("DM_PAD_BACKGROUND")), getenv("DM_PAUSE_ON_FOCUS_LOSS"));
         if (g_focus_keep) LOG("front end: keeping guest focus while the game window is up");
         DmGameView *v = [[DmGameView alloc] initWithFrame:r];
         win.contentView = v;

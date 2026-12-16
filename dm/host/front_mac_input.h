@@ -2,7 +2,7 @@
 // Keyboard and mouse input reach the game only while the game window is key, not minimized, and not behind an in-app modal dialog.
 // Controllers follow the same rule by default (GitHub issue #128: release everything on focus loss so nothing stays pressed).
 // With DM_PAD_BACKGROUND=1, controllers stay active, GameController monitors background events when the window loses key focus
-// (so button-up events continue to arrive while another app is active), and guest focus stays InFocus by default unless DM_FOCUS_KEEP=0,
+// (so button-up events continue to arrive while another app is active), and guest focus stays InFocus by default (also whenever DM_PAUSE_ON_FOCUS_LOSS is not 1) unless DM_FOCUS_KEEP=0,
 // while minimizing or opening an in-app modal dialog still releases controllers immediately and stops background GameController monitoring.
 #pragma once
 #include <stdlib.h>
@@ -28,9 +28,11 @@ static inline int front_mac_pad_background(const char *env) {
     return env && atoi(env) != 0;
 }
 
-static inline int front_mac_keep_focus(const char *setting, const char *keys, const char *ctl, int pad_bg) {
+// Guest focus stays InFocus by default unless the player asked for the pause on focus loss (DM_PAUSE_ON_FOCUS_LOSS=1): with that pause off (the Mac's default), a game told it
+// lost focus paused or muted itself as at the Switch's Home menu whenever another app was clicked (Ocarina of Time), which the player had turned the pause off to avoid
+static inline int front_mac_keep_focus(const char *setting, const char *keys, const char *ctl, int pad_bg, const char *pause) {
     if (setting) return atoi(setting) != 0;
-    return (keys && *keys) || (ctl && *ctl) || pad_bg != 0;
+    return (keys && *keys) || (ctl && *ctl) || pad_bg != 0 || !(pause && atoi(pause) != 0);
 }
 
 static inline void front_mac_input_init(front_mac_input *s, int pad_bg, int key, int miniaturized) {

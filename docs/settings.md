@@ -326,7 +326,7 @@ Turn off **Show this window at launch** (the checkbox on the main page's last li
 
 ### Pause when not in focus
 
-On the Mac, this option pauses the game, graphics, and audio while another window has focus or the game is minimized. The game resumes when its window is active again. Off by default on the Mac.
+On the Mac, this option pauses the game, graphics, and audio while another window has focus or the game is minimized. The game resumes when its window is active again. Off by default on the Mac; off, the game is not told it lost focus either, so it keeps running when you click another app (a game told so pauses or goes quiet by itself, as at the Switch's Home menu).
 
 On an iPhone or iPad it pauses them while Control Center, Notification Center, the app switcher or a system alert is in front of the game, and resumes when you close it. On by default there; off, the game keeps running under them. In `env.txt`, set `DM_PAUSE_ON_FOCUS_LOSS=1` or `0`. `DM_FOCUS_KEEP=1` (including scripted runs and `DM_PAD_BACKGROUND=1`, unless overridden with `DM_FOCUS_KEEP=0`) takes precedence.
 
