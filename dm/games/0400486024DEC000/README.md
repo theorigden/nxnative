@@ -408,6 +408,8 @@ Its 37 kernels that correct samples, NDSR's network among them, gave about 0.25 
 
 ## Found on this game
 
+- [`lookupArchives` conversion on the submit thread](../../../docs/reference/memory.md): current, measured on an M1 Max (macOS 27.0.1, 40 fps cap, `DM_SCREEN_ASPECT=auto`, the Mac app's bundled archives on the internal disk, `field-run` from a Kokiri Forest save, 2026-12-23, two runs each, alternating). Pauses of 110 ms or more over the 130 s run fell from 6.6 to 8.9 s in total to 3.5 to 3.7 s, and time in pipeline and shader library creation in long frames from 3.3 to 3.9 s to 0.5 to 0.7 s. The bundled `applegpu_g13s.mtl4a` is 4.28 GiB, past the size `lookupArchives` can search, so the host reads it directly. With `DM_PSO_CACHE_CAP=60` the pipeline cache rotated 1,094 times with no `[RED]` line and a correct picture. **Open:** the default cap (2,000) was not reached in these runs, so its effect on a long session's memory is not measured.
+
 - [A display-link drawable from before the suspend](../../../docs/reference/nvn-objects.md#a-display-link-drawable-from-before-the-suspend): a freeze about 20 frames after a background trip during a movie on the iPhone 15 Pro Max; stale link updates are now skipped. **Open:** needs the device run that confirms it;
 
 - [The NDVE movie network by the host](../../../docs/reference/shaders.md#the-ndve-movie-network-by-the-host): the launcher's Movie enhancement (`DM_NDVE_NET`) turns the network off for slow GPUs; the title movie's GPU time 14.27 → 6.62 ms on an M1 Max. An iPhone 15 Pro Max played the opening at about 17 fps with it on; with it off, not yet measured.
