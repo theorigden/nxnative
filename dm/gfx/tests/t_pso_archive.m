@@ -2142,7 +2142,7 @@ int main(int argc, char **argv) { @autoreleasepool {
                 EXPECT("over-4g: first lookup probes direct and promotes state", 1,
                        p1 != nil && bc && atomic_load(&bc->state) == 1 && atomic_load(&gate->lookup_calls) == lc_b &&
                        atomic_load(&g_arch_hit_dir_n) == dir_b + 1);
-                arch_warm_kick(big, bc, 1);
+                arch_warm_kick(big, bc);
                 arch_warm_drain();
                 arch_warm_one(big, bc);
                 EXPECT("over-4g: arch_warm_kick/one skipped", 1,
@@ -2289,6 +2289,17 @@ int main(int argc, char **argv) { @autoreleasepool {
                     id ps_sub1 = arch_lookup(b0, 0, NULL);
                     EXPECT("sub-warm: warmed archive on submit thread uses lookupArchives", 1,
                            ps_sub1 != nil && atomic_load(&gate->lookup_calls) == lc_sub0 + 1);
+                    // The prepare step's warm-up: every verified archive is open when it returns, so no draw takes the direct way; an unverified one is left to its probe.
+                    NSMutableArray<id<MTL4Archive>> *all = [NSMutableArray array];
+                    for (int i = 0; i < 4; i++) {
+                        id<MTL4Archive> wa = [g_dev newArchiveWithURL:[NSURL fileURLWithPath:f1] error:&err];
+                        if (wa) { arch_compat_attach(wa, [NSString stringWithFormat:@"g-prewarm-1%d.mtl4a", i], 1, i < 3); [all addObject:wa]; }
+                    }
+                    NSArray *pwo = g_prewarm_open; g_prewarm_open = all;
+                    arch_warm_all(0, 1);
+                    int nopen = 0; for (id<MTL4Archive> wa in all) nopen += atomic_load(&((ArchCompat *)objc_getAssociatedObject(wa, &g_arch_compat_tag))->opened);
+                    EXPECT("warm-all: the three verified archives are open on return, the unverified one is not", 3, all.count == 4 ? nopen : -1);
+                    g_prewarm_open = pwo;
                     // A file marked gone before arch_warm_one runs must not crash or set opened == 1.
                     id<MTL4Archive> gwa = [g_dev newArchiveWithURL:[NSURL fileURLWithPath:f2] error:&err];
                     if (gwa) {

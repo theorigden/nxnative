@@ -17218,7 +17218,7 @@ static id<MTL4Archive> arch_index_find(MTL4PipelineDescriptor *d, uint64_t *key_
 // index (the unindexed bundle first among the p files, which plain skips: a base with a vertex layout and a compute pipeline are never in one). *from_run: it came from a run file
 // this compaction takes, so the compacting prewarm captures it again. *from_bundle: it came from a bundled pair/compute archive.
 static int arch_compact_takes(id<MTL4Archive> a);
-static void arch_warm_kick(id<MTL4Archive> a, ArchCompat *c, int hi);
+static void arch_warm_kick(id<MTL4Archive> a, ArchCompat *c);
 static id arch_lookup_ex(MTL4PipelineDescriptor *d, int plain, int *from_run, int *from_bundle) {
     if (from_run) *from_run = 0;
     if (from_bundle) *from_bundle = 0;
@@ -17257,7 +17257,7 @@ static id arch_lookup_ex(MTL4PipelineDescriptor *d, int plain, int *from_run, in
             // MTL4Archive until opened == 1. Offline g_pre_tool disables arch_warm_kick and uses lookupArchives directly.
             if (!g_pre_tool && !atomic_load_explicit(&c->opened, memory_order_acquire)) {
                 unopened = 1;
-                arch_warm_kick(named, c, 1);
+                arch_warm_kick(named, c);
             } else {
                 fast = arch_fast_begin(c);
             }
@@ -18349,7 +18349,7 @@ static void arch_map_install(void) {
     });
 }
 static id<MTL4Compiler> g_arch_warm_comp;
-static dispatch_queue_t g_arch_warm_hi_q, g_arch_warm_bg_q;
+static dispatch_queue_t g_arch_warm_q;
 static MTL4ComputePipelineDescriptor *arch_warm_desc(id<MTL4Compiler> comp) {
     static MTL4ComputePipelineDescriptor *desc;
     static dispatch_once_t once;
@@ -18371,11 +18371,10 @@ static MTL4ComputePipelineDescriptor *arch_warm_desc(id<MTL4Compiler> comp) {
     });
     return desc;
 }
-static void arch_warm_queues_init(void) {
+static void arch_warm_queue_init(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        g_arch_warm_hi_q = dispatch_queue_create("dm.nvn.arch-warm-hi", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
-        g_arch_warm_bg_q = dispatch_queue_create("dm.nvn.arch-warm-bg", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_BACKGROUND, 0));
+        g_arch_warm_q = dispatch_queue_create("dm.nvn.arch-warm", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0));
     });
 }
 static void arch_warm_one(id<MTL4Archive> a, ArchCompat *c) {
@@ -18394,40 +18393,48 @@ static void arch_warm_one(id<MTL4Archive> a, ArchCompat *c) {
     plain_compile_end();
     arch_fast_end(c, how, ps != nil);
 }
-static void arch_warm_kick(id<MTL4Archive> a, ArchCompat *c, int hi) {
+static void arch_warm_kick(id<MTL4Archive> a, ArchCompat *c) {
     if (!a || !c || c->no_fast || g_pre_tool || atomic_load(&g_warm_stop)) return;
     if (!(g_arch_warm_comp ?: g_comp4)) return;
     if (atomic_load_explicit(&c->opened, memory_order_acquire)) return;
     if (atomic_load_explicit(&c->state, memory_order_acquire) != 1) return;
-    int bit = hi ? 2 : 1;
-    if (atomic_fetch_or_explicit(&c->warming, bit, memory_order_acq_rel) & bit) return;
-    arch_warm_queues_init();
-    dispatch_async(hi ? g_arch_warm_hi_q : g_arch_warm_bg_q, ^{ @autoreleasepool { arch_warm_one(a, c); } });
+    if (atomic_exchange_explicit(&c->warming, 1, memory_order_acq_rel)) return;
+    arch_warm_queue_init();
+    dispatch_async(g_arch_warm_q, ^{ @autoreleasepool { arch_warm_one(a, c); } });
 }
-static void arch_warm_bg_all(int bundles_only) {
+// Every verified archive's first lookupArchives use, all of them at once on the user-initiated pool. At background QoS the files stayed unopened for minutes on a busy Mac (Ocarina of
+// Time beside a Blender render: none after 75 s), and each lookup until then took the direct way, about 43 ms through MTLCompilerService (881 lookups, 37 s over all threads).
+// wait: return once all are open or ARCH_WARM_WAIT_S has passed (the prepare step, before the first frame); the rest go on
+enum { ARCH_WARM_WAIT_S = 10 };
+static void arch_warm_all(int bundles_only, int wait) {
     if (g_pre_tool || !(g_arch_warm_comp ?: g_comp4) || atomic_load(&g_warm_stop)) return;
-    for (id<MTL4Archive> a in g_arch_bundles) {
-        ArchCompat *c = objc_getAssociatedObject(a, &g_arch_compat_tag);
-        if (c && atomic_load_explicit(&c->state, memory_order_acquire) == 1) arch_warm_kick(a, c, 1);
-    }
-    if (bundles_only) return;
+    NSMutableArray<id<MTL4Archive>> *todo = [NSMutableArray array];
+    void (^add)(NSArray *) = ^(NSArray *l) {
+        for (id<MTL4Archive> a in l) {
+            ArchCompat *c = objc_getAssociatedObject(a, &g_arch_compat_tag);
+            if (c && !c->no_fast && atomic_load_explicit(&c->state, memory_order_acquire) == 1 && !atomic_load_explicit(&c->opened, memory_order_acquire) && ![todo containsObject:a]) [todo addObject:a];
+        }
+    };
+    add(g_arch_bundles);
 #if !TARGET_OS_IPHONE
-    // On macOS, proactively warm verified prewarm and device archives at background QoS (throttled I/O)
-    // so later area entries hit c->opened == 1 without stalling on convertBinaryArchives (~0.3 ms/MB, +0 MB VA).
-    // On iOS, warm lazily on demand to preserve RAM headroom.
-    for (id<MTL4Archive> a in g_prewarm_open) {
-        ArchCompat *c = objc_getAssociatedObject(a, &g_arch_compat_tag);
-        if (c && atomic_load_explicit(&c->state, memory_order_acquire) == 1) arch_warm_kick(a, c, 0);
-    }
-    for (id<MTL4Archive> a in g_arch_ixf) {
-        ArchCompat *c = objc_getAssociatedObject(a, &g_arch_compat_tag);
-        if (c && atomic_load_explicit(&c->state, memory_order_acquire) == 1) arch_warm_kick(a, c, 0);
-    }
+    if (!bundles_only) { add(g_prewarm_open); add(g_arch_ixf); }   // iOS warms these on demand (arch_warm_kick), to keep its memory headroom
 #endif
+    if (!todo.count) return;
+    uint64_t t0 = bp_now(); dispatch_group_t g = dispatch_group_create();
+    __block _Atomic int slow = 0; __block _Atomic uint64_t sum = 0, worst = 0;
+    dispatch_group_async(g, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        dispatch_apply(todo.count, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) { @autoreleasepool {
+            uint64_t t = bp_now(); arch_warm_one(todo[i], objc_getAssociatedObject(todo[i], &g_arch_compat_tag)); t = bp_now() - t;
+            atomic_fetch_add(&sum, t); uint64_t w = atomic_load(&worst); while (t > w && !atomic_compare_exchange_weak(&worst, &w, t)) {}
+        } });
+        int open = 0; for (id<MTL4Archive> a in todo) { ArchCompat *c = objc_getAssociatedObject(a, &g_arch_compat_tag); open += atomic_load_explicit(&c->opened, memory_order_acquire); }
+        MLOG("pipeline archives opened for the compiler: %d of %lu files in %.2f s%s (longest %.0f ms, %.2f s over all threads)", open, (unsigned long)todo.count, (bp_now() - t0) / 1e9,
+             !wait ? ", beside the run" : atomic_load(&slow) ? ", the last of them beside the run" : " before the first frame", atomic_load(&worst) / 1e6, atomic_load(&sum) / 1e9);
+    });
+    if (wait && dispatch_group_wait(g, dispatch_time(DISPATCH_TIME_NOW, (int64_t)ARCH_WARM_WAIT_S * NSEC_PER_SEC))) atomic_store(&slow, 1);
 }
 static void arch_warm_drain(void) {
-    if (g_arch_warm_hi_q) dispatch_sync(g_arch_warm_hi_q, ^{});
-    if (g_arch_warm_bg_q) dispatch_sync(g_arch_warm_bg_q, ^{});
+    if (g_arch_warm_q) dispatch_sync(g_arch_warm_q, ^{});
 }
 static void pso4_init_once(void) {
         if (!pso4_on() || ![(id)g_dev respondsToSelector:@selector(newCompilerWithDescriptor:error:)]) return;   // no Metal 4 compiler (t_pso_pending's fake device): the MTLDevice path
@@ -18535,7 +18542,7 @@ static void pso4_init_once(void) {
             } else MLOG("[RED] pipeline archive: Metal made no pipeline serializer: nothing is captured into %s", g_arch_dir.UTF8String);
         }
         // Start warming verified bundled pair/compute archives off the submit thread while arch_open's pages are hot (#4007).
-        if (g_comp4 && !g_pre_tool) arch_warm_bg_all(1);
+        if (g_comp4 && !g_pre_tool) arch_warm_all(1, 0);
 }
 static void pso4_init(void) {
     static dispatch_once_t once;
@@ -20963,7 +20970,7 @@ static void warm_finish(void) {
         if (!atomic_load(&g_warm_stop)) arch_adopt_files(0);
         arch_compat_save();
     } else arch_flush();   // the period of the recaptured bases (compaction finishes once it is written), after the prewarm stops recapturing them; recaptures still queued close it (arch_harvest)
-    if (g_comp4 && !g_pre_tool && !atomic_load(&g_warm_stop)) arch_warm_bg_all(0);
+    if (g_comp4 && !g_pre_tool && !atomic_load(&g_warm_stop)) arch_warm_all(0, !atomic_load(&g_warm_bg));
     @autoreleasepool { pso_prebuild_bg(); }   // then, once, the bases every shader pair's hybrid draws need
 }
 // The process is ending (dm_gfx_quit_begin, atexit): the prewarm and the pairs' prebuild take nothing more, so the archive's write does not share the compiler with them and no
