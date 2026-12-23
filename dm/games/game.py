@@ -258,6 +258,14 @@ def resolve_profile(g):
     if g.get('tex_dirty_upload', ''): print(f'{g.id}: tex_dirty_upload is ignored: host dirty-page texture upload is on for every game (DM_NVN_DIRTY_UPLOAD=0 turns it off)', file=sys.stderr)
     iw = g.get('invalidate_wait', 'off')   # InvalidateMappedRange waits for overlapping queued GPU writes (nvn_queue.inc; DM_NVN_INVALIDATE_WAIT overrides): on / off
     if iw not in ('on', 'off'): sys.exit(f'{g.id}: invalidate_wait must be on or off: {iw}')
+    hg = []   # Game's HDR (strong), DM_HDR=3 (hdr_grade.c): one row a build, <main build ID> <slot of the view table's pointer in main> <t> <p>
+    for row in g.values('hdr_grade'):
+        try:
+            bid, slot, t, p = row
+            if not re.fullmatch(r'[0-9a-f]{32}', bid) or int(slot, 0) <= 0 or int(slot, 0) & 7 or not 0 <= float(t) < 1 or not 0.25 <= float(p) <= 8: raise ValueError
+        except ValueError:
+            sys.exit(f"{g.id}: hdr_grade takes main's build ID (32 hex digits), the slot's offset in main (a multiple of 8), t from 0 to below 1 and p from 0.25 to 8: {' '.join(row)}")
+        hg.append((bid, f'{int(slot, 0):#x} {float(t)} {float(p)}'))
     if g.get('tex_dyn_slots', ''): print(f'{g.id}: tex_dyn_slots is ignored: the translator proves dynamic c2 buffer-texture slot arrays per shader', file=sys.stderr)   # a profile written before the key went (a build folder's derived one)
     if g.get('vconv_range', ''): print(f'{g.id}: vconv_range is ignored: CPU vertex conversion runs only over the vertices each draw reads for every game (DM_NVN_VCONV_RANGE=0 turns it off)', file=sys.stderr)
     if g.get('mem_map_limit', ''): print(f'{g.id}: mem_map_limit is ignored: MapPhysicalMemory enforces the application pool for every game', file=sys.stderr)
@@ -298,6 +306,7 @@ def resolve_profile(g):
         'modules': mods,
         'build_modules': g.build_modules(),
         'display_versions': display_versions,
+        'hdr_grades': hg,
         'romfs_marker': _check_tsv_str(g.get('romfs_marker'), g.id, 'romfs_marker'),
         'mem_reserve': g.int('mem_reserve'),
         'mem_alias': g.int('mem_alias'),
@@ -367,6 +376,8 @@ def profile_tsv_one(g, program=0):
         L.append(f'build_module\t{bid}\t{" ".join(ms)}')
     for bid, disp in p['display_versions']:
         L.append(f'display_version\t{bid}\t{disp}')
+    for bid, curve in p['hdr_grades']:
+        L.append(f'hdr_grade\t{bid}\t{curve}')
     for key in _TSV_SCALAR_KEYS:
         v = p[key]
         L.append(f'{key}\t{v:#x}' if key in _TSV_HEX_KEYS else f'{key}\t{v}')

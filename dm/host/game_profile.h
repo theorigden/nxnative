@@ -27,6 +27,8 @@ typedef struct {
     int nbuild_modules;
     dm_game_pair_t display_versions[DM_GAME_MAX_BUILDS];
     int ndisplay_versions;
+    dm_game_pair_t hdr_grades[DM_GAME_MAX_BUILDS];   // main's build ID, "<slot> <t> <p>" (dm/gfx/hdr_grade.c)
+    int nhdr_grades;
     const char *romfs_marker;
     uint64_t mem_reserve;
     uint64_t mem_alias;

@@ -49,6 +49,7 @@ int main(void) {
         "modules\tmain subsdk0 sdk\n"
         "build_module\taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\tmain sdk\n"
         "display_version\taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\t1.2.3\n"
+        "hdr_grade\taaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\t0x4c7e880 0.2 2.5\n"
         "romfs_marker\tSystem/Boot\n"
         "mem_reserve\t0x180000000\n"
         "mem_alias\t0x20000000\n"
@@ -74,6 +75,7 @@ int main(void) {
     CHECK(DM_GAME_NMOD == 3 && !strcmp(dm_game_cur()->modules[1], "subsdk0"), "modules");
     CHECK(dm_game_cur()->nbuild_modules == 1 && !strcmp(dm_game_cur()->build_modules[0].val, "main sdk"), "build_module");
     CHECK(dm_game_cur()->ndisplay_versions == 1 && !strcmp(dm_game_cur()->display_versions[0].val, "1.2.3"), "display_version");
+    CHECK(dm_game_cur()->nhdr_grades == 1 && !strcmp(dm_game_cur()->hdr_grades[0].val, "0x4c7e880 0.2 2.5"), "hdr_grade");
     CHECK(!strcmp(DM_GAME_ROMFS_MARKER, "System/Boot"), "romfs_marker");
     CHECK(DM_GAME_MEM_RESERVE == 0x180000000ull && DM_GAME_MEM_ALIAS == 0x20000000ull && DM_GAME_MEM_ALIAS_ALIGN == 0x40000000ull, "memory fields");
     CHECK(DM_GAME_MEM_39BIT == 1 && DM_GAME_FPS_MAX == 120 && DM_GAME_FPS_TARGET == 60 && DM_GAME_FPS_HOLD == 0, "fps/39bit");

@@ -224,10 +224,13 @@ static void hdr_checks(void) {
     g_hdr_test_peak=15;EXPECTF("  at a headroom of 15: 3045",3045,hdr_itm_lhdr(),1e-6);
     g_hdr_test_peak=60;EXPECTF("  at a headroom of 60: PQ's 10000",10000,hdr_itm_lhdr(),1e-6);g_hdr_test_peak=0;
     setenv("DM_HDR","1",1);EXPECT("DM_HDR=1 (BT.2446 for every game): vi reports SDR",0,mtl_hdr_vi(&peak));EXPECT("  and the present follows it",0,atomic_load(&g_hdr_vi_on));
-    setenv("DM_HDR","3",1);EXPECT("DM_HDR=3 is off",0,hdr_mode());setenv("DM_HDR","2",1);
+    setenv("DM_HDR","3",1);EXPECT("DM_HDR=3 (Game's HDR (strong)): vi reports HDR",1,mtl_hdr_vi(&peak));EXPECT("  with the same peak",(int)round(pow(1.05,28)*203),peak);EXPECT("  and it is the strong mode",1,mtl_hdr_strong());
+    setenv("DM_HDR","4",1);EXPECT("DM_HDR=4 is off",0,hdr_mode());setenv("DM_HDR","31",1);EXPECT("DM_HDR=31 is off",0,hdr_mode());
+    setenv("DM_HDR","2",1);EXPECT("DM_HDR=2 is not the strong mode",0,mtl_hdr_strong());
     mtl_hdr_set_requested(1);EXPECT("mtl_hdr_set_requested overrides env to 1",1,mtl_hdr_requested());
     mtl_hdr_set_requested(0);EXPECT("mtl_hdr_set_requested overrides env to 0",0,mtl_hdr_requested());
-    mtl_hdr_set_requested(3);EXPECT("mtl_hdr_set_requested clamps invalid to 0",0,mtl_hdr_requested());
+    mtl_hdr_set_requested(4);EXPECT("mtl_hdr_set_requested clamps invalid to 0",0,mtl_hdr_requested());
+    mtl_hdr_set_requested(3);EXPECT("mtl_hdr_set_requested sets 3",3,mtl_hdr_requested());
     mtl_hdr_set_requested(2);EXPECT("mtl_hdr_set_requested sets 2",2,mtl_hdr_requested());
     atomic_store(&g_hdr_req,-1);
     pthread_mutex_lock(&g_hdr_mu);g_edr_pot=1;g_edr_live=1;g_hdr_cap=0;g_hdr_cap_raw=0;g_hdr_s_at=0;pthread_mutex_unlock(&g_hdr_mu);
@@ -251,6 +254,11 @@ static void hdr_checks(void) {
     EXPECT("  BT.2446 not on a screen without EDR",0,mtl_hdr_mode_allowed(1,1,0));EXPECT("  Off always",1,mtl_hdr_mode_allowed(0,0,0));
     EXPECT("cycle Off -> BT.2446",1,mtl_hdr_mode_next(0,1,1));EXPECT("cycle BT.2446 -> Game's HDR",2,mtl_hdr_mode_next(1,1,1));EXPECT("cycle Game's HDR -> Off",0,mtl_hdr_mode_next(2,1,1));
     EXPECT("cycle without HDR in the game: Off -> BT.2446",1,mtl_hdr_mode_next(0,0,1));EXPECT("  and back to Off",0,mtl_hdr_mode_next(1,0,1));
+    // Game's HDR (strong): for a build whose tone map can be set (mtl_hdr_game_native 2); any other runs and shows it as Game's HDR, a game without HDR as BT.2446
+    EXPECT("strong asked for, a build with a grade: strong",3,mtl_hdr_mode_shown(3,2));EXPECT("  a build without: Game's HDR",2,mtl_hdr_mode_shown(3,1));EXPECT("  a game without HDR: BT.2446",1,mtl_hdr_mode_shown(3,0));
+    EXPECT("  Game's HDR of a build with a grade: itself",2,mtl_hdr_mode_shown(2,2));EXPECT("  an unknown mode: Off",0,mtl_hdr_mode_shown(4,2));
+    EXPECT("strong allowed: a build with a grade on an EDR screen",1,mtl_hdr_mode_allowed(3,2,1));EXPECT("  not without a grade",0,mtl_hdr_mode_allowed(3,1,1));EXPECT("  not on a screen without EDR",0,mtl_hdr_mode_allowed(3,2,0));
+    EXPECT("cycle Game's HDR -> strong",3,mtl_hdr_mode_next(2,2,1));EXPECT("cycle strong -> Off",0,mtl_hdr_mode_next(3,2,1));EXPECT("  strong kept on a screen without EDR",3,mtl_hdr_mode_next(3,2,0));
     EXPECT("cycle on a screen without EDR: not offered, Off stays",0,mtl_hdr_mode_next(0,1,0));EXPECT("  and Game's HDR is kept",2,mtl_hdr_mode_next(2,1,0));
     EXPECT("  and BT.2446 is kept",1,mtl_hdr_mode_next(1,0,0));
     atomic_store(&g_hdr_game_native,1);EXPECT("the game's HDR support as decided at load",1,mtl_hdr_game_native());

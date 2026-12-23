@@ -154,6 +154,11 @@ static int apply_kv(prof_pool_t *pool, dm_game_t *g, unsigned *req, const char *
         g->display_versions[g->ndisplay_versions++] = (dm_game_pair_t){pool_dup(pool, v), pool_dup(pool, v2)};
         return 1;
     }
+    if (!strcmp(k, "hdr_grade")) {
+        if (!v || !*v || !v2 || !*v2 || g->nhdr_grades >= DM_GAME_MAX_BUILDS) return 0;
+        g->hdr_grades[g->nhdr_grades++] = (dm_game_pair_t){pool_dup(pool, v), pool_dup(pool, v2)};
+        return 1;
+    }
     if (v2) return 0;
 
     if (!strcmp(k, "id")) {

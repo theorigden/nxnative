@@ -16,7 +16,7 @@ RUN_SAVE_SYNC_SHARDS = $(addprefix run-save-sync-,$(SAVE_SYNC_SHARDS))
 TSAN_SAVE_SYNC_SHARDS = $(addprefix tsan-run-save-sync-,$(SAVE_SYNC_SHARDS))
 .PHONY: run-core run-fs run-save-sync-aux $(RUN_SAVE_SYNC_SHARDS) run-audio run-audio-aux run-condvar-old run-sched run-net run-media run-input
 run: run-core run-fs run-save-sync-aux $(RUN_SAVE_SYNC_SHARDS) run-audio run-audio-aux run-condvar-old run-sched run-net run-media run-input
-run-core: $(B)/t_game_profile $(B)/t_language $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture $(B)/t_oe $(B)/t_friends $(B)/t_mii $(B)/t_fpslock $(B)/t_uecvar $(B)/t_oodle $(B)/t_ue_heap_span $(B)/t_audren_work $(B)/t_audren_layout $(B)/t_swkbd $(B)/t_err $(B)/t_altstack $(B)/t_crash_diag $(B)/t_memstat $(B)/t_bigstack $(B)/t_pctl $(B)/t_sf $(B)/t_audren_sv $(B)/t_time $(B)/t_shared_font $(B)/t_nv $(B)/t_objmap $(B)/t_stack_alloc $(B)/t_vi_history $(B)/t_account $(B)/t_fs_archive $(B)/t_nro $(B)/t_jit_capture $(B)/t_symbols $(B)/t_gates $(B)/t_server_environment $(B)/t_arm32_xlate $(B)/arm32_xlate | $(B)
+run-core: $(B)/t_game_profile $(B)/t_hdr_grade $(B)/t_language $(B)/t_heap_size $(B)/t_touch $(B)/t_gesture $(B)/t_oe $(B)/t_friends $(B)/t_mii $(B)/t_fpslock $(B)/t_uecvar $(B)/t_oodle $(B)/t_ue_heap_span $(B)/t_audren_work $(B)/t_audren_layout $(B)/t_swkbd $(B)/t_err $(B)/t_altstack $(B)/t_crash_diag $(B)/t_memstat $(B)/t_bigstack $(B)/t_pctl $(B)/t_sf $(B)/t_audren_sv $(B)/t_time $(B)/t_shared_font $(B)/t_nv $(B)/t_objmap $(B)/t_stack_alloc $(B)/t_vi_history $(B)/t_account $(B)/t_fs_archive $(B)/t_nro $(B)/t_jit_capture $(B)/t_symbols $(B)/t_gates $(B)/t_server_environment $(B)/t_arm32_xlate $(B)/arm32_xlate | $(B)
 	$(B)/t_game_profile
 	$(B)/t_language
 	$(B)/t_heap_size
@@ -46,6 +46,7 @@ run-core: $(B)/t_game_profile $(B)/t_language $(B)/t_heap_size $(B)/t_touch $(B)
 	$(B)/t_objmap
 	$(B)/t_stack_alloc
 	$(B)/t_vi_history $(QUIET)
+	$(B)/t_hdr_grade
 	$(B)/t_account
 	$(B)/t_fs_archive
 	$(B)/t_nro
@@ -422,8 +423,11 @@ $(B)/t_audren_sv: t_audren_sv.c ../hle_sf.c ../hle_audren_sv.c ../hle.h ../dm.h 
 $(B)/t_shared_font: t_shared_font.c ../hle_sdk16.c ../hle.h ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -Wall -Werror -Wno-unused-function -Wno-frame-address -I.. $(GINC) -o $@ t_shared_font.c
 # nn::vi::ListFrameHistory: the SDK's FrameInfo, newest first, from the present queue's progress
+run: $(B)/t_hdr_grade
+$(B)/t_hdr_grade: t_hdr_grade.c ../../gfx/hdr_grade.h $(GAME_H) | $(B)
+	$(CLANG) -O1 -g -Wall -Werror $(GINC) -o $@ t_hdr_grade.c
 run: $(B)/t_vi_history
-$(B)/t_vi_history: t_vi_history.c ../../gfx/hle_vi.c ../hle.h ../dm.h $(GAME_H) | $(B)
+$(B)/t_vi_history: t_vi_history.c ../../gfx/hle_vi.c ../../gfx/hdr_grade.h ../hle.h ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. $(GINC) -o $@ t_vi_history.c
 run: $(B)/t_nv
 $(B)/t_nv: t_nv.c ../../gfx/hle_nv.c ../hle.h ../dm.h $(GAME_H) | $(B)

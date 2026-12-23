@@ -218,7 +218,7 @@ static void hdr_apply(void) {   // main thread
     hdr_menu_log("layer");
 }
 void front_layer_hdr(int mode) { if (atomic_exchange(&g_hdr_want, mode) != mode) dispatch_async(dispatch_get_main_queue(), ^{ hdr_apply(); }); }
-// The Window menu's HDR submenu: Off, BT.2446, Game's HDR (DM_HDR 0, 1, 2), the running mode ticked, and Next HDR Mode (⌃⌘H) cycling through those that can be chosen.
+// The Window menu's HDR submenu: Off, BT.2446, Game's HDR, Game's HDR (strong) (DM_HDR 0 to 3), the running mode ticked, and Next HDR Mode (⌃⌘H) cycling through those that can be chosen.
 // A choice calls mtl_hdr_set_requested (atomic, no runtime setenv): the present and vi read it at use, so it takes effect on the next frame. Game's HDR is greyed out for a game
 // that cannot render HDR (mtl_hdr_game_native: its modules do not import nn::vi::QueryDisplayHdrStatus), and Game's HDR asked for runs and shows as BT.2446 there. BT.2446 and
 // Game's HDR are greyed out while the window's screen has no EDR headroom: the mode stays as chosen, the present shows SDR, and moving to an EDR screen resumes it. The state
@@ -226,7 +226,7 @@ void front_layer_hdr(int mode) { if (atomic_exchange(&g_hdr_want, mode) != mode)
 // choice launcher.DM_HDR in the app's preferences domain (docs/frontends.md, Saved choices; Off, the tested default, removes it), so the next start begins in it
 int mtl_hdr_requested(void); void mtl_hdr_set_requested(int mode); int mtl_hdr_game_native(void);   // nvn_mtl.h
 int mtl_hdr_mode_shown(int requested, int game_native); int mtl_hdr_mode_allowed(int mode, int game_native, int screen_edr); int mtl_hdr_mode_next(int shown, int game_native, int screen_edr);
-static NSString *const k_hdr_titles[3] = {@"Off", @"BT.2446", @"Game's HDR"};
+static NSString *const k_hdr_titles[4] = {@"Off", @"BT.2446", @"Game's HDR", @"Game's HDR (strong)"};
 static NSMenu *g_hdr_menu;
 static int hdr_screen_edr(void) { NSScreen *s = g_win.screen; return s && s.maximumPotentialExtendedDynamicRangeColorComponentValue > 1.0; }   // main thread
 static int env_key_listed(const char *list, const char *k) {   // k in a space-separated list of names (the launcher's DM_ENV_FILE_KEYS, DM_ENV_LAUNCH_KEYS)
@@ -251,7 +251,7 @@ static void mute_save_choice(int muted) {
 }
 // Persist the Window › HDR choice as launcher.DM_HDR (docs/frontends.md, Saved choices; Off removes it), when dm/launcher.json offers this value of DM_HDR.
 static void hdr_save_choice(int mode) {
-    if (mode < 0 || mode > 2) return;
+    if (mode < 0 || mode > 3) return;
     const char *title = k_hdr_titles[mode].UTF8String;
     CFBundleRef b = CFBundleGetMainBundle(); CFStringRef dom = b ? CFBundleGetIdentifier(b) : NULL;
     NSString *v = [NSString stringWithFormat:@"%d", mode];
@@ -265,7 +265,7 @@ static void hdr_save_choice(int mode) {
 static void hdr_menu_log(const char *why) {   // the menu's state, logged when it changes while an HDR mode is chosen (DM_HDR=0 logs nothing new)
     if (!mtl_hdr_requested()) return;
     static int last = -1; int nat = mtl_hdr_game_native(), edr = hdr_screen_edr(), shown = mtl_hdr_mode_shown(mtl_hdr_requested(), nat);
-    int key = shown | nat << 2 | edr << 3;
+    int key = shown | nat << 2 | edr << 4;
     if (key == last) return;
     last = key;
     LOG("front end: HDR menu (%s): %s ticked; Game's HDR %s, the HDR modes %s", why, k_hdr_titles[shown].UTF8String, nat ? "offered" : "greyed out (the game does not import nn::vi::QueryDisplayHdrStatus)",
@@ -2702,7 +2702,7 @@ void front_run(void (*guest)(void)) {
         {   // HDR (DmHdrMenu above): ⌃⌘H is free (⌘H hides the app, ⌥⌘H the others, ⌃⌘F is full screen)
             static DmHdrMenu *hdrm; hdrm = [DmHdrMenu new];
             NSMenu *hm = [[NSMenu alloc] initWithTitle:@"HDR"]; hm.delegate = hdrm;
-            for (int i = 0; i < 3; i++) { NSMenuItem *it = [hm addItemWithTitle:k_hdr_titles[i] action:@selector(pick:) keyEquivalent:@""]; it.tag = i; it.target = hdrm; }
+            for (int i = 0; i < 4; i++) { NSMenuItem *it = [hm addItemWithTitle:k_hdr_titles[i] action:@selector(pick:) keyEquivalent:@""]; it.tag = i; it.target = hdrm; }
             [hm addItem:[NSMenuItem separatorItem]];
             NSMenuItem *cy = [hm addItemWithTitle:@"Next HDR Mode" action:@selector(cycle:) keyEquivalent:@"h"];
             cy.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagCommand; cy.target = hdrm;

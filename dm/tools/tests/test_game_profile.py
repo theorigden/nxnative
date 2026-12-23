@@ -156,6 +156,24 @@ class MemMapLimit(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertIn('mem_39bit must be on or off: maybe', out)
 
+    def test_hdr_grade_rows_and_validation(self):   # Game's HDR (strong), dm/gfx/hdr_grade.c reads the runtime rows
+        a, b = 'a' * 32, 'b' * 32
+        def rows_of(rows):
+            with tempfile.TemporaryDirectory() as d:
+                Path(d, ID).mkdir(); (Path(d, ID) / 'game.tsv').write_text(TSV + rows); out = Path(d, 'game_profile.tsv')
+                r = subprocess.run([sys.executable, str(GAME), 'profile', ID, str(out)], env={**os.environ, 'DM_GAMES_DIR': d}, capture_output=True, text=True)
+                return r.returncode, out.read_text() if r.returncode == 0 else r.stderr
+        rc, text = rows_of('')
+        self.assertEqual(rc, 0, text)
+        self.assertNotIn('hdr_grade', text)
+        rc, text = rows_of(f'hdr_grade\t{a}\t0x4c7e880\t0.3\t2\nhdr_grade\t{b}\t0x10\t0\t8\n')
+        self.assertEqual(rc, 0, text)
+        self.assertIn(f'hdr_grade\t{a}\t0x4c7e880 0.3 2.0\nhdr_grade\t{b}\t0x10 0.0 8.0\n', text)
+        for row in (f'{a[1:]}\t0x10\t0.3\t2', f'{a}\t0x11\t0.3\t2', f'{a}\t0x10\t1\t2', f'{a}\t0x10\t0.3\t0.1', f'{a}\t0x10\tnan\t2', f'{a}\t0x10\t0.3'):
+            rc, out = rows_of(f'hdr_grade\t{row}\n')
+            self.assertNotEqual(rc, 0, row)
+            self.assertIn("hdr_grade takes main's build ID", out)
+
     def test_multi_program_header_keeps_scalar_fields(self):
         other = '0400000000F0F001'
         with tempfile.TemporaryDirectory() as d:
