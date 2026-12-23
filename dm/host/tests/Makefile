@@ -78,6 +78,7 @@ run: $(B)/t_mii $(B)/t_net_eventfd $(B)/t_language $(B)/t_motion $(B)/t_heap_siz
 	$(B)/t_objmap
 	$(B)/t_stack_alloc
 	$(B)/t_vi_history $(QUIET)
+	$(B)/t_hdr_grade
 	TMPDIR="$(abspath $(B))" $(B)/t_nfc
 	$(B)/t_motion
 	$(B)/t_motion_apple
@@ -384,8 +385,11 @@ $(B)/t_audren_sv: t_audren_sv.c ../hle_sf.c ../hle_audren_sv.c ../hle.h ../dm.h 
 $(B)/t_shared_font: t_shared_font.c ../hle_sdk16.c ../hle.h ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -Wall -Werror -Wno-unused-function -Wno-frame-address -I.. $(GINC) -o $@ t_shared_font.c
 # nn::vi::ListFrameHistory: the SDK's FrameInfo, newest first, from the present queue's progress
+run: $(B)/t_hdr_grade
+$(B)/t_hdr_grade: t_hdr_grade.c ../../gfx/hdr_grade.h $(GAME_H) | $(B)
+	$(CLANG) -O1 -g -Wall -Werror $(GINC) -o $@ t_hdr_grade.c
 run: $(B)/t_vi_history
-$(B)/t_vi_history: t_vi_history.c ../../gfx/hle_vi.c ../hle.h ../dm.h $(GAME_H) | $(B)
+$(B)/t_vi_history: t_vi_history.c ../../gfx/hle_vi.c ../../gfx/hdr_grade.h ../hle.h ../dm.h $(GAME_H) | $(B)
 	$(CLANG) -O1 -g -Wall -Werror -Wno-unused-function -I.. $(GINC) -o $@ t_vi_history.c
 run: $(B)/t_nv
 $(B)/t_nv: t_nv.c ../../gfx/hle_nv.c ../hle.h ../dm.h $(GAME_H) | $(B)

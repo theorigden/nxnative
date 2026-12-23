@@ -147,6 +147,19 @@ class MemMapLimit(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         self.assertIn('mem_39bit must be on or off: maybe', out)
 
+    def test_hdr_grade_rows_and_validation(self):   # Game's HDR (strong), dm/gfx/hdr_grade.c
+        a, b = 'a' * 32, 'b' * 32
+        for rows, want in (('', '#define DM_GAME_HDR_GRADE_ROWS\n'),
+                           (f'hdr_grade\t{a}\t0x4c7e880\t0.3\t2\nhdr_grade\t{b}\t0x10\t0\t8\n',
+                            f'#define DM_GAME_HDR_GRADE_ROWS {{"{a}", 0x4c7e880, {{0.3f, 2.0f}}}}, {{"{b}", 0x10, {{0.0f, 8.0f}}}},\n')):
+            rc, text = self.header_text(rows)
+            self.assertEqual(rc, 0, text)
+            self.assertIn(want, text)
+        for row in (f'{a[1:]}\t0x10\t0.3\t2', f'{a}\t0x11\t0.3\t2', f'{a}\t0x10\t1\t2', f'{a}\t0x10\t0.3\t0.1', f'{a}\t0x10\tnan\t2', f'{a}\t0x10\t0.3'):
+            rc, out = self.header_text(f'hdr_grade\t{row}\n')
+            self.assertNotEqual(rc, 0, row)
+            self.assertIn("hdr_grade takes main's build ID", out)
+
     def test_multi_program_header_keeps_tristate_type(self):
         other = '0400000000F0F001'
         with tempfile.TemporaryDirectory() as d:
