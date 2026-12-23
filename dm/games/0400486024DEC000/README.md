@@ -293,7 +293,7 @@ A matched Mac rebuild on the same toolchain compiled all 500 native mesh keys an
 
 ## HDR
 
-Current: with `DM_HDR=2` (the launcher's HDR: Game's HDR) on an EDR screen the game renders HDR and the host shows it ([HDR output](../../../docs/reference/rendering.md#hdr-output), [vi HDR status](../../../docs/reference/services.md#vi-hdr-status)); `DM_HDR=1` (BT.2446) gives it the BT.2446 inverse tone map of its SDR picture instead.
+Current: with `DM_HDR=2` (the launcher's HDR: Game's HDR) on an EDR screen the game renders HDR and the host shows it ([HDR output](../../../docs/reference/rendering.md#hdr-output), [vi HDR status](../../../docs/reference/services.md#vi-hdr-status)); `DM_HDR=1` (BT.2446) gives it the BT.2446 inverse tone map of its SDR picture instead, and `DM_HDR=3` (Game's HDR (strong)) the game's own HDR with brighter highlights ([below](#hdr-strong)).
 
 - The game's path (v131072, static): `nn::vi::QueryDisplayHdrStatus` every frame from `main+0x346c6e4` while the framework byte `+0x234` is 1 (1 from boot). Extended max = min(reported peak, its preset cap 710); standard max = paper white x the preset scale at `+0x240`. Before each present it sets the standard and extended content luminance ranges, content gamut 0 and HDR-to-SDR tone mapping 0 (`main+0x570410`), no Bezier curve. With HDR on it recreates its window as `0x3D` (RGB10A2, 2560x1440), and back to `0x25` when vi reports SDR, both live. The final pass's fragment shader `a4200b53be47212c` (agl_common) converts BT.709 to BT.2020 times 203 (`c3[18..20]`) and writes PQ. It reads the upscaler's 2560x1440 R11G11B10F output, which in HDR mode already holds values above paper white (the game's tone map, below).
 - Measured with vi reporting HDR at a fixed peak while the present stayed SDR (a test build; M5 Max): 15,600 queries by frame 15,598; standard range 0..203, extended 0..min(peak, 710), following a new peak on the same frame; UI white is PQ code 592 (about 199 nits); with a peak of 150, below paper white, the UI stays at 592 and only highlights compress. 60 fps, frame p50 16.66 ms in both modes.
@@ -345,7 +345,40 @@ Current: with `DM_HDR=2` (the launcher's HDR: Game's HDR) on an EDR screen the g
   - One `a drawable of format 80 after the layer changed to 115: not presented` line at the layer switch in each HDR run. The only `[RED]` lines are `slow residency commit`, in all three runs including Off. The Off run has no HDR line.
   - Not measured there: frame times, GPU time, power.
 - Current: no host input is missing; Game's HDR shows the game's HDR as the game grades it.
-- Open: brighter outdoor scenes, where more of the picture should pass paper white, are not measured; an iPad, a TV attached to the phone, and an external HDR screen on the Mac; measured frame time and GPU and panel power (`powermetrics` needs root).
+- Outdoors by day (Kokiri Forest) the game's own HDR stays under paper white as well: [HDR, strong](#hdr-strong).
+- Open: an iPad, a TV attached to the phone, and an external HDR screen on the Mac; measured frame time and GPU and panel power (`powermetrics` needs root).
+
+### HDR, strong
+
+Current (v131072 only): `DM_HDR=3`, Game's HDR (strong) in the launcher and in Window › HDR, sets the threshold `t` and exponent `p` of the game's own tone map to 0.2 and 2.5 (the game: 0.65 and 0.75) and lets `M` follow the screen's headroom instead of the 710-nit preset (`hdr_grade` in the profile; [how](../../../docs/reference/rendering.md#stronger-highlights-from-the-games-own-tone-map)). `DM_HDR_GRADE=<t>,<p>` tries another strength.
+
+- **Why Game's HDR looked like Off** on an M1 Max (MacBook Pro 16-inch, built-in XDR screen, macOS 27.0.1): not a fault of the route. The player's log has the mode switched to 2 twice, vi's answer HDR with a peak of 1,066 nits, the window recreated as `0x3d` and the PQ route taken (format 90). The game's grade does it: in Kokiri Forest by day 99 % of the scene lies under 0.52 of paper white and 99.9 % under 0.66, while the tone map expands only what is above 0.65. The extended maximum is not the limit: with the headroom at 16 instead of 5.33 Game's HDR gives the same percentiles.
+- **Where the values are** (v131072, static, confirmed by the running game, whose `p` read 0.75 in both views): the tone map pass (`main+0x28be38`) takes its object from the view table: the pointer at `main+0x4c7e880` leads to a variable that holds the table; +0x50 the view count, +0x58 the views of 0x60 bytes, the scene first; scene +0x1a70 the object. In it +0x20c is paper white, +0x210 the extended maximum (both copied every frame at `main+0x47aaac`), and `t`, `p` and `s` are the floats at +0x230, +0x250 and +0x270. The peak vi writes is framework +0x236; the preset's extended maximum is +0x238, compared with it at `main+0x346c6e8` and written again by the renderer (`main+0x65046c`).
+- **Measured** (M1 Max, the linear values the present writes for the HDR layer, read back at the window's 2560x1600 with the headroom held at 5.33, the player's own; luminance in SDR white, the HUD masked out; one process per scene, the modes switched live):
+
+  | Scene and mode | Max | 99.9 % | 99 % | 95 % | 75 % | 50 % | Above white | Above 2 x white |
+  |---|---|---|---|---|---|---|---|---|
+  | Kokiri Forest by day, Game's HDR | 4.30 | 0.66 | 0.52 | 0.40 | 0.27 | 0.15 | 0.004 % | 0 |
+  | the same, strong | 8.43 | 1.93 | 1.04 | 0.57 | 0.29 | 0.16 | 1.18 % | 0.092 % |
+  | the same, BT.2446 | 5.25 | 2.15 | 1.49 | 1.04 | 0.63 | 0.33 | 6.18 % | 0.13 % |
+  | A dungeon chest room, Game's HDR | 1.17 | 0.64 | 0.41 | 0.22 | 0.03 | 0.01 | 0 | 0 |
+  | the same, strong | 5.00 | 1.77 | 0.54 | 0.21 | 0.03 | 0.01 | 0.37 % | 0.074 % |
+  | the same, BT.2446 | 5.25 | 2.05 | 1.05 | 0.49 | 0.05 | 0.01 | 1.12 % | 0.11 % |
+
+  Off gives the forest 0.64 / 0.52 / 0.40 / 0.26 / 0.15 at the same percentiles with a maximum of 0.96 (an SDR window capture). In the strong mode the light behind the trees, Navi, the lanterns and the wet rock stand out; hearts, map, item box and button prompts keep their values. Navi moves between the captures, so the maxima compare loosely.
+- **Above the extended maximum:** about 0.0006 % of the forest's pixels (some 20) end above `M`, up to 8.4, in Game's HDR too (4.30 against its 3.50). They are isolated highlight pixels after the tone map, probably the upscaler's sharpening. The screen clips them at its headroom.
+- **Cost:** none measurable. M1 Max, Kokiri Forest standing still, Game's HDR and strong in turn every 5 s in one process, 599 frames each: GPU p50 / p95 21.71 / 22.52 ms and 21.76 / 22.64 ms, frame p50 33.32 and 33.34 ms.
+- **Real nits:** the panel shows a value x its SDR white, so `M` in real nits is the headroom x the SDR white the brightness slider sets. macOS gives the panel's limits as 1,600 nits at most and a potential headroom of 16 (`ioreg`: `BrightnessMilliNits` max 1,599,999; `NSScreen`), and the live headrooms seen fit the smaller of 16 and 1,600 / SDR white (an inference from these figures, not documented by Apple). The player's 5.33 is therefore an SDR white of about 300 nits; the host takes 5.25 of it (5 % steps, rounded down), so the brightest highlights aim at about 1,575 real nits. The log calls the same value 1,066 nits, as it counts SDR white as 203.
+
+  | SDR white (slider) | Live headroom | Highlights reach about |
+  |---|---|---|
+  | 500 nits | 3.2 | 1,535 nits |
+  | 300 nits | 5.33 | 1,575 nits |
+  | 100 nits | 16 | 1,535 nits |
+  | 50 nits | 16 | 770 nits |
+
+  Only what the game draws at about 7 x paper white and more gets there: small lights and glints. 1,500 nits is within reach from about 100 nits of SDR white up.
+- Open: the panel's light output is not measured (no meter; the nits above are macOS's figures, only the 5.33 row's headroom was seen live); whether the panel holds 1,600 nits for a given highlight size; scenes with open sky (Hyrule Field), which no save at hand reaches and where large bright areas would get brighter too; 1.1.3 (v0), whose addresses are not known, so it does not offer the mode; an iPhone or iPad.
 
 ## Open
 
@@ -454,6 +487,7 @@ Its 37 kernels that correct samples, NDSR's network among them, gave about 0.25 
 - [Inlining mesh helpers with subgroup inputs can crash the Metal compiler](../../../docs/reference/shaders.md#inlining-mesh-helpers-with-subgroup-inputs-can-crash-the-metal-compiler). Superseded `mesh_subgroup_noinline` (which triggered the M1/M2 Crater GPU hangs in [#2909](https://github.com/seedds/nxnative/issues/2909) / [#3790](https://github.com/seedds/nxnative/issues/3790)) with `const_subgroup_shuffle` folding small-immediate `spvSubgroupShuffle*` constants; clears all 46 offline foliage mesh triples across M1–M6 and iOS while keeping all subgroup helpers inline.
 - [Missing required functions at the render pipeline API](../../../docs/reference/rendering.md#missing-required-functions-at-the-render-pipeline-api). The device API now returns an error for missing functions. The abort inside a bundled archive lookup remains open.
 - [Draw passes without fragment order read unfinished attachments, and the damage persists](../../../docs/reference/rendering.md#draw-passes-without-fragment-order-read-unfinished-attachments-and-the-damage-persists). A diagnostic build showed a growing patch in Castle Town and Zora's Domain. The corruption carried into the baseline phases of an in-run A/B.
+- [Stronger highlights from the game's own tone map](../../../docs/reference/rendering.md#stronger-highlights-from-the-games-own-tone-map): Game's HDR looked like Off because the tone map only expands what is above 0.65 of paper white ([HDR, strong](#hdr-strong)).
 - [HDR output](../../../docs/reference/rendering.md#hdr-output) and [vi HDR status](../../../docs/reference/services.md#vi-hdr-status): the first game that renders HDR when vi reports it; its PQ window, paper white and per-frame peak query set the present's routes and the EDR anchor at 203 nits ([HDR](#hdr)).
 
 - [Masked color targets store back during depth-only draws](../../../docs/reference/rendering.md#masked-color-targets-store-back-during-depth-only-draws). The depth prepass loaded a 1440×810 RG11B10F color target in eight passes per frame with all channels masked off. The author reported 35.5 MB/frame less attachment-store volume in the first A/B and 29.5 MB/frame less in the follow-up on an M2 MacBook Air. GPU and frame-time results were inconclusive. [PR #2771](https://github.com/seedds/nxnative/pull/2771)

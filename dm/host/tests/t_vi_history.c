@@ -26,6 +26,9 @@ void mtl_present_layer(uint32_t w, uint32_t h) { (void)w; (void)h; }
 static int g_hdr_on, g_hdr_req; static uint16_t g_hdr_peak;   // the present's HDR answer (nvn_mtl.m mtl_hdr_vi) and DM_HDR (mtl_hdr_requested): SDR and off until set
 int mtl_hdr_vi(uint16_t *peak) { *peak = g_hdr_on ? g_hdr_peak : 0; return g_hdr_on; }
 int mtl_hdr_requested(void) { return g_hdr_req; }
+int mtl_hdr_strong(void) { return g_hdr_req == 3; }
+static int g_grade_calls, g_grade_strong; static uint8_t *g_grade_on; static uint16_t *g_grade_peak;
+void dm_hdr_grade_frame(int strong, uint8_t *on, uint16_t *peak) { g_grade_calls++; g_grade_strong = strong; g_grade_on = on; g_grade_peak = peak; }
 uint64_t guest_ns(void) { return g_gns; }
 uint64_t now_ns(void) { return g_hns; }
 int dm_sdk_ounce(void) { return g_ounce; }
@@ -151,6 +154,10 @@ int main(void) {
     assert(h_vi_HdrStatus(&on, &fmt, &peak, NULL) == RES_OK && on == 0 && fmt == 0 && peak == 0);   // the present's SDR answer
     g_hdr_req = 2; g_hdr_on = 1; g_hdr_peak = 3120;
     assert(h_vi_HdrStatus(&on, &fmt, &peak, NULL) == RES_OK && on == 1 && fmt == 1 && peak == 3120);   // Game's HDR on an EDR screen: HDR output at the screen's peak
+    assert(!g_grade_strong && g_grade_on == &on && g_grade_peak == &peak);   // the tone map's hook gets the game's own pointers; Game's HDR leaves its curve alone
+    g_hdr_req = 3; assert(h_vi_HdrStatus(&on, &fmt, &peak, NULL) == RES_OK && on == 1 && peak == 3120 && g_grade_strong);   // Game's HDR (strong)
+    g_hdr_on = 0; assert(h_vi_HdrStatus(&on, &fmt, &peak, NULL) == RES_OK && on == 0 && !g_grade_strong);   // not on a screen without EDR headroom
+    g_hdr_on = 1; g_hdr_req = 2;
     assert(h_vi_HdrStatus(NULL, NULL, NULL, NULL) == RES_OK);   // null outputs are skipped
     assert(h_vi_PaperWhite(&white, NULL) == RES_OK && white == 203);
     puts("vi HDR status: SDR by default; format 1, on and the peak for Game's HDR on an EDR screen; paper white 203 nits");

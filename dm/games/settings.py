@@ -106,6 +106,7 @@ def build(gid, patched, control, other_programs=()):
         if cond == 'vi-hdr':
             if not vi_hdr: vi_hdr.append(nso_syms.imports_prefix((m for folder in (patched, *other_programs) for m in game_modules(folder)), '_ZN2nn2vi21QueryDisplayHdrStatus'))
             return vi_hdr[0]
+        if cond == 'hdr-grade': return keys.get('BUILD_ID', '') in [r[0] for r in g.values('hdr_grade') if r]
         if cond == 'vi-res':
             if not vi_res:
                 found = False

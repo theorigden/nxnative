@@ -34513,9 +34513,10 @@ void mtl_present_test_hold(id<MTLSharedEvent> ev, uint64_t v) {
     if (!ev) { atomic_store(&g_present_hold_v, 0); g_present_hold = nil; return; }
     g_present_hold = ev; atomic_store(&g_present_hold_v, v);
 }
-// ---------- HDR output (DM_HDR=1 or 2) ----------
+// ---------- HDR output (DM_HDR=1, 2 or 3) ----------
 // DM_HDR (the launcher's HDR): 0 Off, the SDR present; 1 BT.2446, the inverse tone map for every game: vi always reports SDR, so each game renders SDR; 2 Game's HDR, a game
-// that renders HDR when vi reports it does so (the PQ route) and every other window takes the inverse tone map. Either needs a screen with EDR headroom, else the present stays SDR.
+// that renders HDR when vi reports it does so (the PQ route) and every other window takes the inverse tone map; 3 Game's HDR (strong), as 2 with the game's own
+// tone map set to expand its highlights further (hdr_grade.c), for the builds whose profile has hdr_grade: 2 on any other. Each needs a screen with EDR headroom, else the present stays SDR.
 // The present draws the window by one of four routes (present.metal), chosen at every present from the window's format, the format of the texture it draws into and vi's last
 // answer to the game when the game queued the frame: a window and a drawable that change format on different frames (the game recreates its window, the front end reconfigures
 // its layer on its main thread) get the right decode on every frame.
@@ -34533,36 +34534,42 @@ void mtl_present_test_hold(id<MTLSharedEvent> ev, uint64_t v) {
 enum { ROUTE_COPY, ROUTE_ITM, ROUTE_PQ_LINEAR, ROUTE_PQ_SDR, ROUTE_N };
 static const char *const k_route_fn[ROUTE_N] = {"fs", "fs_hdr_itm", "fs_pq_linear", "fs_pq_to_sdr"};
 enum { HDR_LAYER_SDR, HDR_LAYER_HDR };   // front_layer_hdr's modes (front.h)
-// DM_HDR as 0, 1 or 2 (anything else is 0): read from the launch environment until a front end's menu or DM_CTL overrides it atomically (no concurrent setenv)
+// DM_HDR as 0, 1, 2 or 3 (anything else is 0): read from the launch environment until a front end's menu or DM_CTL overrides it atomically (no concurrent setenv)
 static _Atomic int g_hdr_req = -1;
-static int hdr_mode_parse(const char *e) { return e && (!strcmp(e, "1") || !strcmp(e, "2")) ? e[0] - '0' : 0; }
+static int hdr_mode_parse(const char *e) { return e && e[0] >= '1' && e[0] <= '3' && !e[1] ? e[0] - '0' : 0; }
 static int hdr_mode(void) { int m = atomic_load_explicit(&g_hdr_req, memory_order_relaxed); return m >= 0 ? m : hdr_mode_parse(getenv("DM_HDR")); }
-void mtl_hdr_set_requested(int mode) { atomic_store_explicit(&g_hdr_req, mode >= 0 && mode <= 2 ? mode : 0, memory_order_relaxed); }
+void mtl_hdr_set_requested(int mode) { atomic_store_explicit(&g_hdr_req, mode >= 0 && mode <= 3 ? mode : 0, memory_order_relaxed); }
 // Whether the game can render HDR itself: its modules import nn::vi::QueryDisplayHdrStatus (dm_game_imports: main and the NROs), the call a game makes to learn the display
-// has HDR. Worked out at the first call and kept: the modules are loaded before the front end starts (main.c host_preload, then front_run), and dm_game_imports counts the
+// has HDR: 1, and 2 when the build's tone map can be set stronger too (dm_hdr_grade_available, hdr_grade.c). Worked out at the first call and kept: the modules are loaded before the front end starts (main.c host_preload, then front_run), and dm_game_imports counts the
 // game's NROs loaded or not. A game without it takes the inverse tone map when Game's HDR is asked for (logged at the first present with DM_HDR set, hdr_layer_update)
 __attribute__((weak)) int dm_game_imports(const char *prefix) { (void)prefix; return 0; }   // loader.c; graphics unit tests have no modules
+__attribute__((weak)) int dm_hdr_grade_available(void) { return 0; }   // hdr_grade.c; the same
 static _Atomic int g_hdr_game_native = -1;   // -1 until worked out (t_present_crop sets it)
 int mtl_hdr_game_native(void) {
     int v = atomic_load(&g_hdr_game_native);
     if (v >= 0) return v;
-    v = dm_game_imports("_ZN2nn2vi21QueryDisplayHdrStatus") != 0;
+    v = dm_game_imports("_ZN2nn2vi21QueryDisplayHdrStatus") ? 1 + (dm_hdr_grade_available() != 0) : 0;
     int was = -1; atomic_compare_exchange_strong(&g_hdr_game_native, &was, v);
     return atomic_load(&g_hdr_game_native);
 }
 // The mode the menus show and the present runs, from the one asked for (DM_HDR): Game's HDR for a game that cannot render HDR is BT.2446. A screen without EDR headroom
 // presents SDR whatever the mode, which is kept for a screen that has it (hdr_layer_want, mtl_hdr_vi)
-int mtl_hdr_mode_shown(int requested, int game_native) { return requested == 2 && !game_native ? 1 : requested >= 0 && requested <= 2 ? requested : 0; }
+// Game's HDR (strong) for a build without a grade is Game's HDR
+int mtl_hdr_mode_shown(int requested, int game_native) {
+    if (requested < 0 || requested > 3) return 0;
+    return requested < 2 ? requested : !game_native ? 1 : requested == 3 && game_native < 2 ? 2 : requested;
+}
 // Whether a mode can be chosen (the Mac's HDR menu): Off always; the HDR modes need a screen with EDR headroom, Game's HDR a game that renders HDR too
-int mtl_hdr_mode_allowed(int mode, int game_native, int screen_edr) { return mode == 0 || (screen_edr && (mode == 1 || (mode == 2 && game_native))); }
-// The next mode a cycling shortcut takes (Off, BT.2446, Game's HDR, Off, ...), skipping those not allowed; the shown mode when no other is allowed, and on a screen without
+int mtl_hdr_mode_allowed(int mode, int game_native, int screen_edr) { return mode == 0 || (screen_edr && (mode == 1 || (mode == 2 && game_native) || (mode == 3 && game_native > 1))); }
+// The next mode a cycling shortcut takes (Off, BT.2446, Game's HDR, Game's HDR (strong), Off, ...), skipping those not allowed; the shown mode when no other is allowed, and on a screen without
 // EDR headroom, where the chosen mode is kept for the next EDR screen (the shortcut is not offered there)
 int mtl_hdr_mode_next(int shown, int game_native, int screen_edr) {
     if (!screen_edr) return shown;
-    for (int i = 1; i <= 3; i++) { int m = (shown + i) % 3; if (mtl_hdr_mode_allowed(m, game_native, screen_edr)) return m; }
+    for (int i = 1; i <= 4; i++) { int m = (shown + i) % 4; if (mtl_hdr_mode_allowed(m, game_native, screen_edr)) return m; }
     return shown;
 }
 int mtl_hdr_requested(void) { return hdr_mode(); }
+int mtl_hdr_strong(void) { return hdr_mode() == 3; }
 // vi's last answer to the game (mtl_hdr_vi): 1 HDR output, 0 SDR. It is read on the game's thread when the game queues a present (nvn_queue_present into nq_node.present_flags;
 // mtl_present_ext at its entry) and travels with the frame (pq_item.flags) to present_now, which sets t_present_vi for its thread, so a frame still queued when the answer
 // changes keeps the decode it was rendered for. A route chosen on another thread takes the last answer
@@ -34614,12 +34621,12 @@ static double hdr_headroom_locked(uint64_t now) {
     return q;
 }
 static int hdr_capable(void) { pthread_mutex_lock(&g_hdr_mu); int c = hdr_capable_locked(now_ns()); pthread_mutex_unlock(&g_hdr_mu); return c; }
-// vi::QueryDisplayHdrStatus (hle_vi.c): HDR output with DM_HDR=2 (Game's HDR) on a screen with EDR headroom, the peak in nits being the live headroom x MTL_HDR_PAPER_WHITE; SDR
+// vi::QueryDisplayHdrStatus (hle_vi.c): HDR output with DM_HDR=2 or 3 (Game's HDR) on a screen with EDR headroom, the peak in nits being the live headroom x MTL_HDR_PAPER_WHITE; SDR
 // with DM_HDR=1 (BT.2446, the inverse tone map for every game) and on a screen without headroom. The peak stays in PQ's range (10000 nits)
 int mtl_hdr_vi(uint16_t *peak) {
     *peak = 0;
     int edr = 0; double nits = 0;
-    if (hdr_mode() == 2) {
+    if (hdr_mode() >= 2) {
         pthread_mutex_lock(&g_hdr_mu);
         uint64_t now = now_ns(); edr = hdr_capable_locked(now);
         if (edr) nits = hdr_headroom_locked(now) * MTL_HDR_PAPER_WHITE;
@@ -34668,8 +34675,8 @@ static void hdr_layer_update(MTLPixelFormat src) {
     int on = hdr_mode();
     if (on && polls++ % 32 == 0) front_edr_poll();
     if (on && !native_told) { native_told = 1; int v = mtl_hdr_game_native();
-        MLOG("HDR: the game %s nn::vi::QueryDisplayHdrStatus: %s", v ? "imports" : "does not import", v ? "Game's HDR offered" : "Game's HDR runs as BT.2446"); }
-    native_8bit = hdr_mode() == 2 && present_vi_hdr() && present_fmt_8bit(src) ? native_8bit + 1 : 0;
+        MLOG("HDR: the game %s nn::vi::QueryDisplayHdrStatus: %s", v ? "imports" : "does not import", v > 1 ? "Game's HDR and Game's HDR (strong) offered" : v ? "Game's HDR offered" : "Game's HDR runs as BT.2446"); }
+    native_8bit = hdr_mode() >= 2 && present_vi_hdr() && present_fmt_8bit(src) ? native_8bit + 1 : 0;
     if (native_8bit == 600 && !sdr_told) { sdr_told = 1; MLOG("HDR: Game's HDR, but the game still presents an 8-bit window 600 presents after vi reported HDR: that window takes the inverse tone map"); }
     int want = on ? hdr_layer_want() : HDR_LAYER_SDR, again = want == last; last = want;
     // the HDR route present_route takes into the HDR layer's RGBA16Float drawable; none while the layer is SDR (a screen without EDR headroom: the copy or PQ-to-SDR route)

@@ -76,6 +76,34 @@ class LauncherSettingsTests(unittest.TestCase):
                     self.assertEqual(s['options'], options)
                     self.assertEqual(conforms(listed, schema, schema), [])
 
+    def test_strong_hdr_is_listed_only_for_a_build_with_a_grade(self):
+        """hdr-grade: main's build ID (main.fixups.tsv) has an hdr_grade row in the profile, as the host's hdr_grade.c looks it up"""
+        ocarina = '0400486024DEC000'
+        graded = settings.game.load(ocarina).values('hdr_grade')[0][0]
+        base = [['0', 'Off'], ['1', 'BT.2446'], ['2', "Game's HDR"]]
+        for gid, build_id, query, options in [
+                (ocarina, graded, HDR_QUERY, base + [['3', "Game's HDR (strong)"]]),
+                (ocarina, 'b28817987aebb30dd74f48b5868d0847', HDR_QUERY, base),
+                (ocarina, graded, 'x', base[:2]),
+                (BOTW, graded, HDR_QUERY, base)]:
+            for platform in ('ios', 'mac'):
+                with self.subTest(gid=gid, build=build_id, query=query, platform=platform), tempfile.TemporaryDirectory() as tmp, \
+                        patch.object(settings.nacp, 'languages', return_value=['en-US']), patch.dict(os.environ, {'GFXAPI': 'nvn', 'SETTINGS_PLATFORM': platform}):
+                    (Path(tmp) / 'main.patched.bin').write_bytes(module(query))
+                    (Path(tmp) / 'main.fixups.tsv').write_text(f'# BUILD_ID\t{build_id}\n', encoding='utf-8')
+                    s = {r['env']: r for r in settings.build(gid, tmp, Path(tmp) / 'control.nacp')['settings']}['DM_HDR']
+                    self.assertEqual((s['options'], s['default']), (options, '0'))
+
+    def test_the_mac_menu_reads_the_offered_modes_from_the_apps_settings_list(self):   # the choice is kept only when the launcher takes it back at the next start
+        front = (ROOT / 'dm/host/front_mac.m').read_text(encoding='utf-8')
+        save = front[front.index('static void hdr_save_choice(int mode) {'):]
+        save = save[:save.index('\n}\n')]
+        self.assertIn('launcher_lists_value("DM_HDR"', save)
+        self.assertNotIn('DMSettings', front)
+        titles = re.search(r'k_hdr_titles\[4\] = \{(.*?)\};', front)[1]
+        row = next(l for l in (ROOT / 'dm/games/settings.tsv').read_text(encoding='utf-8').splitlines() if l.startswith('DM_HDR\t')).split('\t')
+        self.assertEqual(re.findall(r'@"(.*?)"', titles), [v.split('?')[0].split('=', 1)[1] for v in row[2].split(',')])
+
     def test_games_hdr_counts_the_other_programs_modules(self):   # build_ipa.sh and the NSP script's Mac app pass every program's rewritten modules
         hdr = [['0', 'Off'], ['1', 'BT.2446'], ['2', "Game's HDR"]]
         for case, other, options in [('its main imports it', 'main.patched.bin', hdr), ('an unlisted module of it imports it', 'subsdk0.patched.bin', hdr[:2])]:

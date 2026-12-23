@@ -193,7 +193,7 @@ static void hdr_apply(void) {   // main thread
     hdr_menu_log("layer");
 }
 void front_layer_hdr(int mode) { if (atomic_exchange(&g_hdr_want, mode) != mode) dispatch_async(dispatch_get_main_queue(), ^{ hdr_apply(); }); }
-// The Window menu's HDR submenu: Off, BT.2446, Game's HDR (DM_HDR 0, 1, 2), the running mode ticked, and Next HDR Mode (⌃⌘H) cycling through those that can be chosen.
+// The Window menu's HDR submenu: Off, BT.2446, Game's HDR, Game's HDR (strong) (DM_HDR 0 to 3), the running mode ticked, and Next HDR Mode (⌃⌘H) cycling through those that can be chosen.
 // A choice calls mtl_hdr_set_requested (atomic, no runtime setenv): the present and vi read it at use, so it takes effect on the next frame. Game's HDR is greyed out for a game
 // that cannot render HDR (mtl_hdr_game_native: its modules do not import nn::vi::QueryDisplayHdrStatus), and Game's HDR asked for runs and shows as BT.2446 there. BT.2446 and
 // Game's HDR are greyed out while the window's screen has no EDR headroom: the mode stays as chosen, the present shows SDR, and moving to an EDR screen resumes it. The state
@@ -201,7 +201,7 @@ void front_layer_hdr(int mode) { if (atomic_exchange(&g_hdr_want, mode) != mode)
 // choice launcher.DM_HDR in the app's preferences domain (docs/frontends.md, Saved choices; Off, the tested default, removes it), so the next start begins in it
 int mtl_hdr_requested(void); void mtl_hdr_set_requested(int mode); int mtl_hdr_game_native(void);   // nvn_mtl.h
 int mtl_hdr_mode_shown(int requested, int game_native); int mtl_hdr_mode_allowed(int mode, int game_native, int screen_edr); int mtl_hdr_mode_next(int shown, int game_native, int screen_edr);
-static NSString *const k_hdr_titles[3] = {@"Off", @"BT.2446", @"Game's HDR"};
+static NSString *const k_hdr_titles[4] = {@"Off", @"BT.2446", @"Game's HDR", @"Game's HDR (strong)"};
 static NSMenu *g_hdr_menu;
 static int hdr_screen_edr(void) { NSScreen *s = g_win.screen; return s && s.maximumPotentialExtendedDynamicRangeColorComponentValue > 1.0; }   // main thread
 static int env_key_listed(const char *list, const char *k) {   // k in a space-separated list of names (the launcher's DM_ENV_FILE_KEYS, DM_ENV_LAUNCH_KEYS)
@@ -210,16 +210,23 @@ static int env_key_listed(const char *list, const char *k) {   // k in a space-s
     return 0;
 }
 static int hdr_listed(const char *list) { return env_key_listed(list, "DM_HDR"); }
-static int launcher_lists_env(const char *env) {
+static NSDictionary *launcher_row(const char *env) {   // a setting's row in the app's list (dm/launcher.json, settings.py)
     NSURL *url = [NSBundle.mainBundle.resourceURL URLByAppendingPathComponent:@"dm/launcher.json"];
     NSData *data = url ? [NSData dataWithContentsOfURL:url] : nil;
     NSDictionary *root = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     NSArray *rows = [root isKindOfClass:NSDictionary.class] ? root[@"settings"] : nil;
-    if (![rows isKindOfClass:NSArray.class]) return 0;
+    if (![rows isKindOfClass:NSArray.class]) return nil;
     NSString *want = @(env);
     for (id row in rows) {
-        if ([row isKindOfClass:NSDictionary.class] && [row[@"env"] isKindOfClass:NSString.class] && [row[@"env"] isEqualToString:want]) return 1;
+        if ([row isKindOfClass:NSDictionary.class] && [row[@"env"] isKindOfClass:NSString.class] && [row[@"env"] isEqualToString:want]) return row;
     }
+    return nil;
+}
+static int launcher_lists_env(const char *env) { return launcher_row(env) != nil; }
+static int launcher_lists_value(const char *env, NSString *value) {   // the row offers this value (options: [[value, label], ...])
+    NSArray *opts = launcher_row(env)[@"options"];
+    if (![opts isKindOfClass:NSArray.class]) return 0;
+    for (id o in opts) if ([o isKindOfClass:NSArray.class] && [o count] && [[o firstObject] isEqual:value]) return 1;
     return 0;
 }
 // Persist the Window › Mute Sound toggle as launcher.DM_AUDIO_MUTE (docs/frontends.md, Saved choices; 0, the tested default, removes it).
@@ -235,16 +242,11 @@ static void mute_save_choice(int muted) {
         LOG("front end: sound %s kept as the saved choice; the next start still takes DM_AUDIO_MUTE from env.txt or its launch environment", state);
     else LOG("front end: sound %s kept as the saved choice for the next start", state);
 }
-// the launcher's saved choice (dm/mac/launcher.c saved_choices), when the app's settings (Info.plist DMSettings) list this value of DM_HDR: the launcher ignores any other
+// the launcher's saved choice (dm/mac/launcher.c saved_choices), when the app's settings (dm/launcher.json) list this value of DM_HDR: the launcher ignores any other
 static void hdr_save_choice(int mode) {
-    CFBundleRef b = CFBundleGetMainBundle(); CFStringRef dom = b ? CFBundleGetIdentifier(b) : NULL; CFTypeRef values = NULL;
-    CFTypeRef rules = b ? CFBundleGetValueForInfoDictionaryKey(b, CFSTR("DMSettings")) : NULL;
-    for (CFIndex i = 0; rules && CFGetTypeID(rules) == CFArrayGetTypeID() && i < CFArrayGetCount(rules) && !values; i++) {
-        CFTypeRef r = CFArrayGetValueAtIndex(rules, i); CFTypeRef e = CFGetTypeID(r) == CFDictionaryGetTypeID() ? CFDictionaryGetValue(r, CFSTR("env")) : NULL;
-        if (e && CFGetTypeID(e) == CFStringGetTypeID() && CFStringCompare(e, CFSTR("DM_HDR"), 0) == kCFCompareEqualTo) values = CFDictionaryGetValue(r, CFSTR("values"));
-    }
+    CFBundleRef b = CFBundleGetMainBundle(); CFStringRef dom = b ? CFBundleGetIdentifier(b) : NULL;
     CFStringRef v = CFStringCreateWithFormat(NULL, NULL, CFSTR("%d"), mode);
-    int listed = values && CFGetTypeID(values) == CFArrayGetTypeID() && CFArrayContainsValue(values, CFRangeMake(0, CFArrayGetCount(values)), v);
+    int listed = launcher_lists_value("DM_HDR", (__bridge NSString *)v);
     if (!dom || !listed) { LOG("front end: HDR %s for this run (the app's settings do not list it to keep)", k_hdr_titles[mode].UTF8String); CFRelease(v); return; }
     CFPreferencesSetAppValue(CFSTR("launcher.DM_HDR"), mode ? v : NULL, dom); CFPreferencesAppSynchronize(dom); CFRelease(v);
     if (hdr_listed(getenv("DM_ENV_FILE_KEYS")) || hdr_listed(getenv("DM_ENV_LAUNCH_KEYS")))
@@ -254,7 +256,7 @@ static void hdr_save_choice(int mode) {
 static void hdr_menu_log(const char *why) {   // the menu's state, logged when it changes while an HDR mode is chosen (DM_HDR=0 logs nothing new)
     if (!mtl_hdr_requested()) return;
     static int last = -1; int nat = mtl_hdr_game_native(), edr = hdr_screen_edr(), shown = mtl_hdr_mode_shown(mtl_hdr_requested(), nat);
-    int key = shown | nat << 2 | edr << 3;
+    int key = shown | nat << 2 | edr << 4;
     if (key == last) return;
     last = key;
     LOG("front end: HDR menu (%s): %s ticked; Game's HDR %s, the HDR modes %s", why, k_hdr_titles[shown].UTF8String, nat ? "offered" : "greyed out (the game does not import nn::vi::QueryDisplayHdrStatus)",
@@ -2570,7 +2572,7 @@ void front_run(void (*guest)(void)) {
         {   // HDR (DmHdrMenu above): ⌃⌘H is free (⌘H hides the app, ⌥⌘H the others, ⌃⌘F is full screen)
             static DmHdrMenu *hdrm; hdrm = [DmHdrMenu new];
             NSMenu *hm = [[NSMenu alloc] initWithTitle:@"HDR"]; hm.delegate = hdrm;
-            for (int i = 0; i < 3; i++) { NSMenuItem *it = [hm addItemWithTitle:k_hdr_titles[i] action:@selector(pick:) keyEquivalent:@""]; it.tag = i; it.target = hdrm; }
+            for (int i = 0; i < 4; i++) { NSMenuItem *it = [hm addItemWithTitle:k_hdr_titles[i] action:@selector(pick:) keyEquivalent:@""]; it.tag = i; it.target = hdrm; }
             [hm addItem:[NSMenuItem separatorItem]];
             NSMenuItem *cy = [hm addItemWithTitle:@"Next HDR Mode" action:@selector(cycle:) keyEquivalent:@"h"];
             cy.keyEquivalentModifierMask = NSEventModifierFlagControl | NSEventModifierFlagCommand; cy.target = hdrm;

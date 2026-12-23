@@ -47,3 +47,5 @@ fps_target	60
 # ---- Graphics ----
 # As Tears of the Kingdom: the terrain's height, blend and hole maps are written by the CPU into textures after they are created. Without tex_dirty_upload they stay zero: holes in the ground and the wrong materials
 tex_dirty_upload	on
+# Game's HDR (strong), DM_HDR=3 (dm/gfx/hdr_grade.c): main's build, the slot that points to the view table, and the tone map's t and p (the game's own are 0.65 and 0.75). See the note, HDR
+hdr_grade	e0f3ccfaf50065ae4ea01eb5aeb13b1a	0x4c7e880	0.2	2.5

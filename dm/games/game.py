@@ -254,6 +254,14 @@ def header_one(g):
     if g.get('tex_copy_staging', ''): print(f'{g.id}: tex_copy_staging is ignored: submit-time buffer-to-texture snapshots cover CPU staging', file=sys.stderr)
     tdu = g.get('tex_dirty_upload', 'off')   # a registered texture the CPU writes after init without any flush is uploaded too (dirty pages, hle_nvn.c nvn_ft_written): on / off
     if tdu not in ('on', 'off'): sys.exit(f'{g.id}: tex_dirty_upload must be on or off: {tdu}')
+    hg = []   # Game's HDR (strong), DM_HDR=3 (hdr_grade.c): one row a build, <main build ID> <slot of the view table's pointer in main> <t> <p>
+    for row in g.values('hdr_grade'):
+        try:
+            bid, slot, t, p = row
+            if not re.fullmatch(r'[0-9a-f]{32}', bid) or int(slot, 0) <= 0 or int(slot, 0) & 7 or not 0 <= float(t) < 1 or not 0.25 <= float(p) <= 8: raise ValueError
+        except ValueError:
+            sys.exit(f"{g.id}: hdr_grade takes main's build ID (32 hex digits), the slot's offset in main (a multiple of 8), t from 0 to below 1 and p from 0.25 to 8: {' '.join(row)}")
+        hg.append(f'{{"{bid}", {int(slot, 0):#x}, {{{float(t)}f, {float(p)}f}}}},')
     if g.get('tex_dyn_slots', ''): print(f'{g.id}: tex_dyn_slots is ignored: the translator proves dynamic c2 buffer-texture slot arrays per shader', file=sys.stderr)   # a profile written before the key went (a build folder's derived one)
     if g.get('vconv_range', ''): print(f'{g.id}: vconv_range is ignored: CPU vertex conversion runs only over the vertices each draw reads for every game (DM_NVN_VCONV_RANGE=0 turns it off)', file=sys.stderr)
     mml = g.get('mem_map_limit', '')   # MapPhysicalMemory refused beyond the application pool, as on Horizon (hle_svc.c): on / off (unset: on for Switch 2, off for Switch 1)
@@ -318,6 +326,7 @@ def header_one(g):
          f'#define DM_GAME_CORE_PREEMPT {int(cp == "on")}',
          f'#define DM_GAME_FPS_TARGET {int(ft)}',
          f'#define DM_GAME_FPS_MAX {int(fm)}',
+         f'#define DM_GAME_HDR_GRADE_ROWS {" ".join(hg)}'.rstrip(),
          f'#define DM_GAME_FPS_HOLD {int(fh == "on")}',
          f'#define DM_GAME_UE_TEXTURE_POOL {int(utp)}',
          f'#define DM_GAME_UE_FPS_CVAR {q(ufc)}',
