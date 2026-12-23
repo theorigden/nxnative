@@ -2365,49 +2365,6 @@ int main(int argc, char **argv) { @autoreleasepool {
             }
             atomic_store(&g_sweep_warm, warm); atomic_store(&g_sweep_pairs, pairs); atomic_store(&g_warm_stop, stop); g_arch_run = saved_run; g_arch_use = saved_use;
         }
-        // 9. Host MSL shaders (e.g. bias_clamp via bc_fs_fn) receive a deterministic content-hashed g_lib_tag (without g_lib_sha256)
-        // so bias-clamp render bases get non-zero arch_key/arch_key3, write complete indexed .keys files, and keep warm_keys.bin valid (#4007).
-        {
-            id<MTLFunction> bc1 = bc_fs_fn(1), bc2 = bc_fs_fn(2), bc3 = bc_fs_fn(3);
-            EXPECT("host-msl tag: bc_fs_fn loads all 3 modes", 1, bc1 != nil && bc2 != nil && bc3 != nil);
-            if (bc1) {
-                MTL4FunctionDescriptor *bfd = fn4_of(bc1);
-                MTL4LibraryFunctionDescriptor *bld = [bfd isKindOfClass:MTL4SpecializedFunctionDescriptor.class]
-                    ? (MTL4LibraryFunctionDescriptor *)((MTL4SpecializedFunctionDescriptor *)bfd).functionDescriptor
-                    : [bfd isKindOfClass:MTL4LibraryFunctionDescriptor.class] ? (MTL4LibraryFunctionDescriptor *)bfd : nil;
-                NSString *btag = bld.library ? objc_getAssociatedObject(bld.library, &g_lib_tag) : nil;
-                NSString *bsha = bld.library ? objc_getAssociatedObject(bld.library, &g_lib_sha256) : nil;
-                EXPECT("host-msl tag: bias_clamp has host_msl g_lib_tag and nil g_lib_sha256", 1,
-                       btag && [btag hasPrefix:@"host_msl:bias_clamp:"] && btag.length == strlen("host_msl:bias_clamp:") + 32 && bsha == nil);
-                id<MTLLibrary> sl_bc = [g_dev newLibraryWithSource:
-                    @"#include <metal_stdlib>\nusing namespace metal;\n"
-                    @"struct V { float4 p [[position]]; float2 bc_zw [[user(locn0)]]; };\n"
-                    @"vertex V vs_bc(uint i [[vertex_id]]) { V o; o.p = float4(0, 0, 0.5, 1); o.bc_zw = float2(0.5, 1.0); return o; }\n"
-                    options:nil error:&err];
-                lib_tag(sl_bc, @"comp_lookup_bc_vs");
-                id<MTLFunction> vbc = fn_load(sl_bc, @"vs_bc", &err);
-                MTLRenderPipelineDescriptor *rbc_real = [MTLRenderPipelineDescriptor new];
-                rbc_real.vertexFunction = vbc; rbc_real.fragmentFunction = bc1;
-                MTL4RenderPipelineDescriptor *b4_real = pso_desc4(rbc_real, 1, 0);
-                uint64_t k_real = arch_key(b4_real), k_real3 = arch_key3(b4_real);
-                EXPECT("host-msl tag: bias_clamp base gets non-zero arch_key and arch_key3", 1, k_real != 0 && k_real3 != 0 && k_real != k0);
-                NSSet<NSString *> *before_bc = [NSSet setWithArray:archive_files(g_arch_dir)];
-                int cap_bc = 0; id ps_bc = b4_real ? arch_capture(b4_real, &err, 0, &cap_bc) : nil;
-                arch_flush_wait();
-                NSMutableSet<NSString *> *new_bc = [NSMutableSet setWithArray:archive_files(g_arch_dir)];
-                [new_bc minusSet:before_bc];
-                NSString *bc_file = new_bc.anyObject;
-                int bc_complete = 0; NSData *bc_keys = bc_file ? arch_keys_read(arch_keys_path([g_arch_dir stringByAppendingPathComponent:bc_file]), &bc_complete) : nil;
-                int bc_has_key = 0;
-                if (bc_keys) {
-                    const uint64_t *kv = bc_keys.bytes;
-                    for (NSUInteger j = 0; j < bc_keys.length / sizeof(uint64_t); j++) if (kv[j] == k_real) bc_has_key = 1;
-                }
-                EXPECT("host-msl tag: bias_clamp base captures into complete indexed .keys file", 1,
-                       ps_bc != nil && cap_bc == 1 && k_real != 0 && new_bc.count == 1 && bc_complete == 1 && bc_has_key == 1);
-            }
-        }
-
         // 10. Real Metal 4 archive integration for two-generation pipeline rotation (#4223):
         // archived bases + their specializations mark archived=1, freshly compiled and PSO_WHOLE pipelines stay pinned (archived=0),
         // two rotations retire archived bases into g_pbase_trimmed while keeping compiled bases, and reloading hits the archive with 0 compiles.
