@@ -100,7 +100,7 @@ class LauncherSettingsTests(unittest.TestCase):
         save = save[:save.index('\n}\n')]
         self.assertIn('launcher_lists_value("DM_HDR"', save)
         self.assertNotIn('DMSettings', front)
-        titles = re.search(r'k_hdr_titles\[4\] = \{(.*?)\};', front)[1]
+        titles = front.split('k_hdr_titles[4] = {', 1)[1].split('};', 1)[0]
         row = next(l for l in (ROOT / 'dm/games/settings.tsv').read_text(encoding='utf-8').splitlines() if l.startswith('DM_HDR\t')).split('\t')
         self.assertEqual(re.findall(r'@"(.*?)"', titles), [v.split('?')[0].split('=', 1)[1] for v in row[2].split(',')])
 
