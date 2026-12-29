@@ -54,7 +54,7 @@ int main(void) {
 
     // The curve at the profile's t and p against the game's own, over the headrooms of an XDR screen: the game's picture up to t, never under the game's HDR above it, rising all the
     // way, continuous in value and slope at t, and at the extended maximum exactly where ACES is at 1.0 (no clip before it)
-    static const struct { const char *build; uint64_t views; hdr_grade_curve c; } rows[] = { DM_GAME_HDR_GRADE_ROWS {NULL, 0, {0.2f, 2.5f}} };
+    static const struct { const char *build; uint64_t views; hdr_grade_curve c; } rows[] = { {NULL, 0, {0.2f, 2.5f}} };   // Ocarina of Time's row (game.tsv; t_game_profile reads the runtime rows)
     hdr_grade_curve g = rows[0].c; EXPECT("the profile's curve is a valid one", 1, hdr_grade_curve_ok(g));
     static const double ms[] = {1.05, 1.6, 3.5, 5.25, 16};
     for (unsigned i = 0; i < sizeof ms / sizeof *ms; i++) {
